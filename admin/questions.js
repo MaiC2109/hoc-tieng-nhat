@@ -318,18 +318,38 @@ async function fetchQuestionIdsForExam(examId) {
   return Array.from(new Set(examQuestions.map(eq => eq.question_id)));
 }
 
+// PostgREST/Supabase mặc định chỉ trả TỐI ĐA 1000 dòng cho mỗi request (không
+// báo lỗi, chỉ cắt âm thầm). Hàm này lấy hết bằng cách phân trang qua header
+// Range — dùng cho các truy vấn có thể vượt 1000 dòng (exam_questions,
+// question_bank) để filter "Chưa gắn vào đề nào" không bị lọc thiếu.
+async function fetchAllRowsPaged(url) {
+  const PAGE = 1000;
+  const baseHeaders = await sbAuthedHeaders();
+  let all = [];
+  for (let from = 0; ; from += PAGE) {
+    const res = await fetch(url, {
+      headers: { ...baseHeaders, 'Range-Unit': 'items', 'Range': `${from}-${from + PAGE - 1}` }
+    });
+    if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+    const rows = await res.json();
+    all = all.concat(rows);
+    if (rows.length < PAGE) break;
+  }
+  return all;
+}
+
 // Lọc "Chưa gắn vào đề nào": lấy TOÀN BỘ question_id đã xuất hiện ở
 // exam_questions (không phân biệt đề nào), rồi loại trừ (not.in) khỏi
 // question_bank ở buildQuestionListUrl(). Đơn giản hơn đi 3 bước như
 // fetchQuestionIdsForExam() vì không cần biết câu đó thuộc đề nào, chỉ cần
 // biết "đã gắn hay chưa".
 async function fetchAllAssignedQuestionIds() {
-  const res = await fetch(
-    `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions?select=question_id`,
-    { headers: await sbAuthedHeaders() }
-  );
-  if (!res.ok) throw new Error(`Lỗi tải danh sách câu đã gắn đề thi: ${res.status}`);
-  const rows = await res.json();
+  let rows;
+  try {
+    rows = await fetchAllRowsPaged(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions?select=question_id&order=id.asc`);
+  } catch (e) {
+    throw new Error(`Lỗi tải danh sách câu đã gắn đề thi: ${e.message}`);
+  }
   return Array.from(new Set(rows.map(r => r.question_id)));
 }
 
@@ -358,10 +378,7 @@ async function loadQuestionAdminList() {
       }
     }
 
-    const res = await fetch(buildQuestionListUrl(matchedIds), { headers: await sbAuthedHeaders() });
-    if (!res.ok) throw new Error(`Lỗi tải danh sách câu hỏi: ${res.status}`);
-
-    let rows = await res.json();
+    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds));
 
     // Lọc "Chưa gắn vào đề nào" ở đây (phía client) thay vì nhét excludeIds
     // vào URL — xem comment ở buildQuestionListUrl() lý do đổi.
