@@ -1877,3 +1877,107 @@ body {
   color: var(--ink-mute);
   text-transform: none;
 }
+
+/* ============================================================
+   EXAM MODULE — Ảnh đề thi: fit width + nút phóng to + lightbox
+   ============================================================ */
+
+/* Ảnh đoạn văn: luôn vừa chiều ngang box, giữ đúng tỉ lệ */
+.exam-passage-content {
+  overflow-x: hidden;
+  /* Không đổi white-space: giữ pre-wrap gốc để passage dạng text vẫn xuống dòng đúng */
+}
+
+.exam-passage-content img {
+  display: block;
+  max-width: 100% !important;  /* !important phòng ảnh có style inline do admin dán */
+  height: auto !important;
+  margin: 0 auto;
+}
+
+/* Wrapper do JS tự tạo quanh ảnh, để đặt nút phóng to ở góc ảnh */
+.zoomable-img-wrap {
+  position: relative;
+  display: block;
+  width: fit-content;   /* co theo ảnh để nút luôn nằm trong góc ảnh */
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.exam-question-content .zoomable-img-wrap {
+  margin: 12px auto;    /* giữ khoảng cách như rule ảnh câu hỏi cũ */
+}
+
+.zoomable-img-wrap img {
+  margin: 0;            /* margin đã chuyển lên wrapper */
+  cursor: zoom-in;
+}
+
+.zoom-img-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: rgba(26, 31, 46, 0.78);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.zoom-img-btn:hover { background: var(--vermillion); }
+
+/* ===== Lightbox xem ảnh full ===== */
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(26, 31, 46, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.img-lightbox-scroll {
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+.img-lightbox-scroll img {
+  display: block;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  width: auto;
+  height: auto;
+  cursor: zoom-in;
+}
+
+/* Bấm vào ảnh trong lightbox để xem kích thước gốc (cuộn để xem) */
+.img-lightbox-scroll img.zoomed {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.img-lightbox-close {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--ink);
+  font-size: 16px;
+  cursor: pointer;
+  z-index: 1;
+}
+.img-lightbox-close:hover { background: var(--vermillion); color: #fff; }

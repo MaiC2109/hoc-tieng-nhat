@@ -2977,3 +2977,95 @@ function renderExamResultScreen(attempt, questionsReview) {
 
   zone.innerHTML = html;
 }
+
+
+// ============================================================
+//  PHÓNG TO ẢNH ĐỀ THI (đoạn văn Đọc hiểu + ảnh trong câu hỏi)
+//  Tự gắn nút "🔍 Phóng to" cho mọi ảnh khớp selector bên dưới, kể cả ảnh
+//  được render động (renderExamTaking / renderResultPassageBox gán lại
+//  innerHTML nhiều lần) — dùng MutationObserver nên không cần sửa các hàm
+//  render. Không dùng localStorage/sessionStorage.
+// ============================================================
+const EXAM_ZOOM_SELECTOR = '.exam-passage-content img, .exam-question-content img';
+
+function closeImageLightbox() {
+  const el = document.getElementById('img-lightbox');
+  if (el) el.remove();
+  document.body.style.overflow = '';
+}
+
+function openImageLightbox(src, alt) {
+  closeImageLightbox();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'img-lightbox';
+  overlay.className = 'img-lightbox';
+  overlay.innerHTML = `
+    <button type="button" class="img-lightbox-close" aria-label="Đóng">✕</button>
+    <div class="img-lightbox-scroll"><img alt=""></div>
+  `;
+
+  const img = overlay.querySelector('img');
+  img.src = src;               // gán qua thuộc tính, không nội suy vào HTML
+  img.alt = alt || '';
+  img.addEventListener('click', (e) => {
+    e.stopPropagation();
+    img.classList.toggle('zoomed'); // vừa màn hình <-> kích thước gốc
+  });
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.closest('.img-lightbox-close')) closeImageLightbox();
+  });
+
+  document.body.appendChild(overlay);
+  document.body.style.overflow = 'hidden';
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeImageLightbox();
+});
+
+function enhanceZoomableImages() {
+  document.querySelectorAll(EXAM_ZOOM_SELECTOR).forEach(img => {
+    if (img.dataset.zoomReady) return;
+    img.dataset.zoomReady = '1';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'zoomable-img-wrap';
+    img.parentNode.insertBefore(wrap, img);
+    wrap.appendChild(img);
+
+    const open = () => openImageLightbox(img.currentSrc || img.src, img.alt);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'zoom-img-btn';
+    btn.textContent = '🔍 Phóng to';
+    btn.addEventListener('click', (e) => { e.stopPropagation(); open(); });
+    wrap.appendChild(btn);
+
+    img.addEventListener('click', open); // bấm thẳng vào ảnh cũng mở
+  });
+}
+
+(function initExamImageZoom() {
+  const start = () => {
+    let scheduled = false;
+    const observer = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        enhanceZoomableImages();
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    enhanceZoomableImages();
+  };
+  // exam.js có thể được nạp trước hoặc sau khi DOM sẵn sàng
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
