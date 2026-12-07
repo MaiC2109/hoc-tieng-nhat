@@ -14,7 +14,37 @@
 <div id="exam-list-view">
 
   <div class="admin-vocab-toolbar">
-    <div class="admin-filter-group"></div>
+    <div class="admin-filter-group">
+      <input type="text" id="exam-search-input" class="admin-select" placeholder="🔍 Tìm theo tên đề thi..." style="min-width:220px;" oninput="applyExamListFilters()" />
+
+      <select id="exam-filter-type" class="admin-select" onchange="applyExamListFilters()">
+        <option value="">Tất cả loại đề</option>
+        <option value="full">Full — đủ kỹ năng</option>
+        <option value="skill">Skill — 1 kỹ năng</option>
+      </select>
+
+      <!-- Chỉ thực sự có tác dụng khi loại đề = skill (đề full không có 1
+           skill_id duy nhất, xem exam-filter-type ở trên) -->
+      <select id="exam-filter-skill" class="admin-select" disabled onchange="applyExamListFilters()">
+        <option value="">Tất cả kỹ năng</option>
+      </select>
+
+      <select id="exam-filter-status" class="admin-select" onchange="applyExamListFilters()">
+        <option value="">Tất cả trạng thái</option>
+        <option value="published">Published</option>
+        <option value="draft">Draft</option>
+      </select>
+
+      <select id="exam-sort-field" class="admin-select" onchange="applyExamListFilters()">
+        <option value="created_at">Sắp xếp: Ngày tạo</option>
+        <option value="available_from">Sắp xếp: Ngày publish</option>
+        <option value="title">Sắp xếp: Tên đề thi (A-Z)</option>
+      </select>
+
+      <button type="button" class="btn btn-outline" id="exam-sort-direction-btn" title="Đảo chiều sắp xếp" onclick="toggleExamSortDirection()">
+        <i class="ti ti-sort-descending" id="exam-sort-direction-icon"></i>
+      </button>
+    </div>
     <div class="admin-toolbar-actions">
       <button type="button" class="btn btn-primary" id="btn-add-exam" onclick="openExamForm()">
         <i class="ti ti-plus"></i> Tạo đề mới
@@ -28,12 +58,12 @@
         <thead>
           <tr>
             <th>Tên đề thi</th>
-            <th style="width:100px;">Loại</th>
-            <th style="width:130px;">Trạng thái</th>
-            <th style="width:100px; text-align:center;">Số section</th>
-            <th style="width:110px;">Ngày tạo</th>
-            <th style="width:110px;">Ngày publish</th>
-            <th style="width:60px;"></th>
+            <th style="width:80px;">Loại</th>
+            <th style="width:110px;">Trạng thái</th>
+            <th style="width:90px; text-align:center;">Số section</th>
+            <th style="width:100px;">Ngày tạo</th>
+            <th style="width:140px;">Ngày publish</th>
+            <th style="width:90px;"></th>
           </tr>
         </thead>
         <tbody id="exam-table-body">
@@ -62,6 +92,9 @@
       </div>
       <button type="button" class="btn btn-outline" id="exam-detail-edit-btn">
         <i class="ti ti-pencil"></i> Sửa đề thi
+      </button>
+      <button type="button" class="btn btn-outline" id="exam-detail-delete-btn" style="color:var(--vermillion); border-color:var(--vermillion);">
+        <i class="ti ti-trash"></i> Xóa đề thi
       </button>
     </div>
 
@@ -115,6 +148,29 @@
           <option value="full">full — đủ các kỹ năng</option>
           <option value="skill">skill — 1 kỹ năng riêng</option>
         </select>
+      </div>
+
+      <!-- Chỉ hiện khi Loại đề = skill — toggle qua onExamTypeChangeInForm()
+           trong exams.js. Đề "skill" chỉ có đúng 1 phần thi (ràng buộc
+           nghiệp vụ) nên gộp luôn việc tạo/cập nhật phần thi vào đây, thay
+           vì bắt vào riêng "Thêm phần" ở màn chi tiết đề thi. -->
+      <div id="exam-skill-block" style="display:none;">
+        <div class="admin-form-group">
+          <label for="exam-skill">Kỹ năng</label>
+          <select id="exam-skill" class="admin-select">
+            <option value="">— Chọn kỹ năng —</option>
+          </select>
+          <p class="admin-hint-text" id="exam-skill-warning-hint" style="display:none; color:var(--vermillion);"></p>
+        </div>
+
+        <div class="admin-form-group">
+          <label for="exam-skill-minutes">Thời gian làm bài (phút)</label>
+          <input type="number" id="exam-skill-minutes" class="admin-select" min="1" step="1" placeholder="Ví dụ: 15" />
+        </div>
+
+        <p class="admin-hint-text" style="margin-top:-2px;">
+          Đề "skill" chỉ có 1 phần thi duy nhất — phần thi này sẽ được tự tạo/cập nhật theo đúng kỹ năng và thời gian bạn chọn ở đây, không cần vào riêng "Thêm phần" ở màn chi tiết đề thi nữa.
+        </p>
       </div>
 
       <div class="admin-form-group">

@@ -14,9 +14,16 @@
 
 let resultsFragmentLoaded = false;
 const resultAdminState = {
-  rows: [],           // toàn bộ attempts đã load cho bộ filter hiện tại
+  rows: [],           // toàn bộ attempts đã load cho bộ filter server-side hiện tại (exam/student/status/ngày)
   examOptions: [],     // [{id, title}]
-  studentOptions: []   // [{id, full_name}]
+  studentOptions: [],  // [{id, full_name}]
+  examTypeByExamId: {}, // { exam_id: 'full' | 'skill' }
+  skillIdByExam: {},    // { exam_id: skill_id } — chỉ có với đề loại 'skill'
+  filters: {
+    skill: '',          // '' | 'full' | skill_id (string)
+    sortField: 'submitted_at', // 'submitted_at' | 'score'
+    sortDirection: 'desc'
+  }
 };
 
 // admin/results.html chỉ là fragment — fetch và inject 1 lần duy nhất vào
@@ -55,25 +62,47 @@ async function loadResultsSection() {
 async function populateResultFilterDropdowns() {
   const examSelect = document.getElementById('filter-result-exam');
   const studentSelect = document.getElementById('filter-result-student');
+  const skillSelect = document.getElementById('filter-result-skill');
   if (!examSelect || !studentSelect) return;
 
   try {
-    const [examsRes, profilesRes] = await Promise.all([
-      supabaseClient.from('exams').select('id, title').order('title', { ascending: true }),
-      supabaseClient.from(ADMIN_CONFIG.profilesTable).select('id, full_name').order('full_name', { ascending: true })
+    const [examsRes, profilesRes, sectionsRes, skills] = await Promise.all([
+      supabaseClient.from('exams').select('id, title, exam_type').order('title', { ascending: true }),
+      supabaseClient.from(ADMIN_CONFIG.profilesTable).select('id, full_name').order('full_name', { ascending: true }),
+      supabaseClient.from('exam_sections').select('exam_id, skill_id'),
+      fetchSkillsList()
     ]);
 
     if (examsRes.error) throw examsRes.error;
     if (profilesRes.error) throw profilesRes.error;
+    if (sectionsRes.error) throw sectionsRes.error;
 
     resultAdminState.examOptions = examsRes.data || [];
     resultAdminState.studentOptions = profilesRes.data || [];
+
+    const examTypeByExamId = {};
+    (resultAdminState.examOptions).forEach(e => { examTypeByExamId[e.id] = e.exam_type; });
+    resultAdminState.examTypeByExamId = examTypeByExamId;
+
+    // Đề loại "skill" chỉ có đúng 1 section -> skill_id của section đó
+    // chính là "skill của cả đề" (cùng cơ chế đã làm ở "Danh sách đề thi").
+    const skillIdByExam = {};
+    (sectionsRes.data || []).forEach(s => {
+      if (s.skill_id != null) skillIdByExam[s.exam_id] = s.skill_id;
+    });
+    resultAdminState.skillIdByExam = skillIdByExam;
 
     examSelect.innerHTML = '<option value="">Tất cả đề thi</option>' +
       resultAdminState.examOptions.map(e => `<option value="${e.id}">${escHtml(e.title)}</option>`).join('');
 
     studentSelect.innerHTML = '<option value="">Tất cả học viên</option>' +
       resultAdminState.studentOptions.map(s => `<option value="${s.id}">${escHtml(s.full_name || '(chưa có tên)')}</option>`).join('');
+
+    if (skillSelect) {
+      skillSelect.innerHTML = '<option value="">Tất cả kỹ năng</option>' +
+        skills.map(sk => `<option value="${sk.id}">${escHtml(sk.name)}</option>`).join('') +
+        '<option value="full">Full — tổng hợp</option>';
+    }
   } catch (err) {
     console.error('Lỗi tải danh sách đề thi/học viên cho filter:', err);
   }
@@ -87,6 +116,10 @@ async function loadResultAdminList() {
 
   const examId = document.getElementById('filter-result-exam')?.value || '';
   const studentId = document.getElementById('filter-result-student')?.value || '';
+  const status = document.getElementById('filter-result-status')?.value || '';
+  const dateFrom = document.getElementById('filter-result-date-from')?.value || '';
+  const dateTo = document.getElementById('filter-result-date-to')?.value || '';
+  resultAdminState.filters.skill = document.getElementById('filter-result-skill')?.value || '';
 
   try {
     const headers = await sbAuthedHeaders();
@@ -96,23 +129,80 @@ async function loadResultAdminList() {
     // auth.users(id) (không phải profiles(id)) nên KHÔNG embed được — phải
     // map tên học viên riêng ở phía client từ resultAdminState.studentOptions
     // (đã tải sẵn ở populateResultFilterDropdowns, không gọi lại profiles).
+    // Không order ở query nữa — sort giờ làm hoàn toàn phía client (xem
+    // applyResultSort()) để hỗ trợ sort theo Điểm lẫn đảo chiều linh hoạt.
     let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_attempts` +
-      `?select=id,exam_id,user_id,attempt_number,status,total_score,total_possible,submitted_at,next_retry_date,exams(title)` +
-      `&order=submitted_at.desc.nullslast`;
+      `?select=id,exam_id,user_id,attempt_number,status,total_score,total_possible,submitted_at,next_retry_date,exams(title)`;
 
     if (examId) url += `&exam_id=eq.${examId}`;
     if (studentId) url += `&user_id=eq.${studentId}`;
+    if (status) url += `&status=eq.${status}`;
+    // Input type="date" trả về 'YYYY-MM-DD' -> ghép giờ đầu/cuối ngày để
+    // lọc trọn vẹn cả ngày đã chọn trên cột submitted_at (timestamptz).
+    if (dateFrom) url += `&submitted_at=gte.${dateFrom}T00:00:00`;
+    if (dateTo) url += `&submitted_at=lte.${dateTo}T23:59:59`;
 
     const res = await fetch(url, { headers });
     if (!res.ok) throw new Error(`Lỗi tải danh sách kết quả thi (HTTP ${res.status})`);
 
-    const rows = await res.json();
+    let rows = await res.json();
+
+    // Filter theo Kỹ năng — làm phía client vì cần join qua exam_sections
+    // (skillIdByExam đã tính sẵn ở populateResultFilterDropdowns()).
+    const skillFilter = resultAdminState.filters.skill;
+    if (skillFilter === 'full') {
+      rows = rows.filter(r => resultAdminState.examTypeByExamId[r.exam_id] === 'full');
+    } else if (skillFilter) {
+      rows = rows.filter(r =>
+        resultAdminState.examTypeByExamId[r.exam_id] === 'skill' &&
+        String(resultAdminState.skillIdByExam[r.exam_id]) === skillFilter
+      );
+    }
+
+    applyResultSort(rows);
+
     resultAdminState.rows = rows;
     renderResultAdminTable(rows);
   } catch (err) {
     console.error('Lỗi tải danh sách kết quả thi:', err);
     tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state">Có lỗi khi tải dữ liệu. Thử tải lại trang.</div></td></tr>';
   }
+}
+
+// Sort tại chỗ (mutate rows) theo resultAdminState.filters.sortField/sortDirection.
+// 'score' so theo % (total_score/total_possible) để công bằng giữa các đề có
+// thang điểm khác nhau — không so trực tiếp total_score thô.
+function applyResultSort(rows) {
+  const { sortField, sortDirection } = resultAdminState.filters;
+  const dir = sortDirection === 'asc' ? 1 : -1;
+
+  rows.sort((a, b) => {
+    let valA, valB;
+    if (sortField === 'score') {
+      valA = (a.total_score != null && a.total_possible) ? a.total_score / a.total_possible : -1;
+      valB = (b.total_score != null && b.total_possible) ? b.total_score / b.total_possible : -1;
+    } else {
+      // submitted_at — attempt chưa nộp (null) luôn coi là giá trị nhỏ nhất.
+      valA = a.submitted_at || '';
+      valB = b.submitted_at || '';
+    }
+    if (valA === valB) return 0;
+    return (valA > valB ? 1 : -1) * dir;
+  });
+}
+
+function toggleResultSortDirection() {
+  resultAdminState.filters.sortDirection = resultAdminState.filters.sortDirection === 'asc' ? 'desc' : 'asc';
+
+  const icon = document.getElementById('result-sort-direction-icon');
+  if (icon) {
+    icon.className = resultAdminState.filters.sortDirection === 'asc'
+      ? 'ti ti-sort-ascending'
+      : 'ti ti-sort-descending';
+  }
+
+  applyResultSort(resultAdminState.rows);
+  renderResultAdminTable(resultAdminState.rows);
 }
 
 // Badge trạng thái — dùng đúng class exam-status-* đã có sẵn trong style.css
@@ -176,8 +266,30 @@ function renderResultAdminTable(rows) {
 function initResultFilterControls() {
   const examSelect = document.getElementById('filter-result-exam');
   const studentSelect = document.getElementById('filter-result-student');
+  const skillSelect = document.getElementById('filter-result-skill');
+  const statusSelect = document.getElementById('filter-result-status');
+  const dateFromInput = document.getElementById('filter-result-date-from');
+  const dateToInput = document.getElementById('filter-result-date-to');
+  const sortFieldSelect = document.getElementById('result-sort-field');
+  const sortDirectionBtn = document.getElementById('result-sort-direction-btn');
+
   if (examSelect) examSelect.addEventListener('change', loadResultAdminList);
   if (studentSelect) studentSelect.addEventListener('change', loadResultAdminList);
+  if (skillSelect) skillSelect.addEventListener('change', loadResultAdminList);
+  if (statusSelect) statusSelect.addEventListener('change', loadResultAdminList);
+  if (dateFromInput) dateFromInput.addEventListener('change', loadResultAdminList);
+  if (dateToInput) dateToInput.addEventListener('change', loadResultAdminList);
+
+  // Đổi trường sort -> vẫn cần loadResultAdminList() (không chỉ applyResultSort())
+  // vì filter khác có thể chưa được áp dụng lần load gần nhất; đơn giản và
+  // nhất quán hơn là load lại toàn bộ theo đúng bộ filter hiện tại.
+  if (sortFieldSelect) {
+    sortFieldSelect.addEventListener('change', () => {
+      resultAdminState.filters.sortField = sortFieldSelect.value;
+      loadResultAdminList();
+    });
+  }
+  if (sortDirectionBtn) sortDirectionBtn.addEventListener('click', toggleResultSortDirection);
 }
 
 // ============================================================
@@ -208,10 +320,33 @@ const RESULT_SKILL_CODE_LABELS = {
 const resultDetailState = {
   attempt: null,
   questionsReview: [],
-  answerFilter: 'all' // 'all' | 'correct' | 'wrong'
+  passagesMap: {},        // { [passage_id]: passage row } cho câu Đọc hiểu/Ngữ pháp dùng chung đoạn văn
+  answerFilter: 'all', // 'all' | 'correct' | 'wrong'
+  playingAudioId: null     // id (examQuestionId hoặc "passage-<id>") của audio đang gắn ở màn chi tiết
 };
 
+// Admin không dùng chung state.currentAudio với bên học viên (2 site JS
+// riêng biệt) — 1 slot audio riêng cho toàn bộ màn chi tiết kết quả, mirror
+// đúng cơ chế state.currentAudio/stopCurrentAudio() bên exam.js.
+let adminReviewAudio = null;
+
+function stopAdminReviewAudio() {
+  if (adminReviewAudio) {
+    adminReviewAudio.onended = null;
+    adminReviewAudio.onerror = null;
+    adminReviewAudio.ontimeupdate = null;
+    adminReviewAudio.pause();
+    adminReviewAudio.src = '';
+  }
+  adminReviewAudio = null;
+}
+
 function showResultListView() {
+  // Rời màn chi tiết -> dừng hẳn audio đang gắn (nếu có), tránh phát ngầm
+  // sau khi DOM của nút/progress đã bị thay bởi bảng danh sách.
+  stopAdminReviewAudio();
+  resultDetailState.playingAudioId = null;
+
   const listView = document.getElementById('result-list-view');
   const detailView = document.getElementById('result-detail-view');
   if (listView) listView.style.display = '';
@@ -252,7 +387,7 @@ async function loadExamStructureForAdmin(examId) {
     if (sectionIds.length > 0) {
       const { data: subsections, error: subsectionsError } = await supabaseClient
         .from('exam_subsections')
-        .select('id, exam_section_id, instruction_text, order_index')
+        .select('id, exam_section_id, instruction_text, audio_url, order_index')
         .in('exam_section_id', sectionIds)
         .order('order_index', { ascending: true });
 
@@ -321,7 +456,8 @@ function flattenExamStructureForAdmin(structure) {
           sectionId: section.id,
           sectionTitle: section.title,
           subsectionId: subsection.id,
-          instruction_text: subsection.instruction_text
+          instruction_text: subsection.instruction_text,
+          subsectionAudioUrl: subsection.audio_url
         });
       });
     });
@@ -339,6 +475,9 @@ function buildAdminQuestionsReview(flatQuestions, answersByBankId) {
       examQuestionId: q.id,
       sectionId: q.sectionId,
       sectionTitle: q.sectionTitle,
+      subsectionId: q.subsectionId,
+      instruction_text: q.instruction_text,
+      subsectionAudioUrl: q.subsectionAudioUrl,
       globalNumber: i + 1,
       question_type: qb.question_type,
       question_text: qb.question_text,
@@ -346,6 +485,7 @@ function buildAdminQuestionsReview(flatQuestions, answersByBankId) {
       correct_answer: qb.correct_answer,
       explanation: qb.explanation,
       audio_url: qb.audio_url,
+      passage_id: qb.passage_id || null,
       selected_answer: answer.selected_answer,
       is_correct: !!answer.is_correct
     };
@@ -353,6 +493,34 @@ function buildAdminQuestionsReview(flatQuestions, answersByBankId) {
 }
 
 // Click vào 1 dòng trong bảng danh sách -> mở màn chi tiết.
+// Load nội dung passages theo danh sách passage_id — results.js trước giờ
+// select sẵn passage_id trong question_bank (dòng ~281) nhưng CHƯA từng
+// fetch nội dung bảng passages lẫn render ra UI, nên màn Đọc hiểu/Ngữ pháp
+// (loại câu hỏi dùng chung 1 đoạn văn) luôn thiếu đoạn văn khi admin xem
+// kết quả. Mirror đúng loadPassagesByIds() bên exam.js (học viên).
+async function loadPassagesByIdsAdmin(passageIds) {
+  if (!passageIds || passageIds.length === 0) return {};
+
+  try {
+    const { data, error } = await supabaseClient
+      .from('passages')
+      .select('id, title, content, audio_url')
+      .in('id', passageIds);
+
+    if (error) {
+      console.error('Lỗi tải passages:', error);
+      return {};
+    }
+
+    const map = {};
+    (data || []).forEach(p => { map[p.id] = p; });
+    return map;
+  } catch (err) {
+    console.error('Lỗi không xác định khi tải passages:', err);
+    return {};
+  }
+}
+
 async function openResultDetail(attemptId) {
   showResultDetailView();
   const zone = document.getElementById('result-detail-zone');
@@ -385,6 +553,13 @@ async function openResultDetail(attemptId) {
     }
     const flatQuestions = flattenExamStructureForAdmin(structure);
 
+    const passageIds = [...new Set(
+      flatQuestions
+        .map(q => q.question_bank && q.question_bank.passage_id)
+        .filter(Boolean)
+    )];
+    resultDetailState.passagesMap = await loadPassagesByIdsAdmin(passageIds);
+
     const { data: savedAnswers, error: answersError } = await supabaseClient
       .from('attempt_answers')
       .select('question_id, selected_answer, is_correct')
@@ -413,6 +588,12 @@ async function openResultDetail(attemptId) {
 }
 
 function setResultAnswerFilter(filterValue) {
+  // Đổi filter Đúng/Sai -> render lại toàn bộ danh sách câu, làm mất DOM
+  // của nút/progress đang gắn audio -> dừng trước để tránh audio phát
+  // ngầm không còn cách nào dừng qua UI nữa.
+  stopAdminReviewAudio();
+  resultDetailState.playingAudioId = null;
+
   resultDetailState.answerFilter = filterValue;
   renderAdminResultDetail();
 }
@@ -507,12 +688,154 @@ function scrollToAdminReviewQuestion(examQuestionId) {
 // Chi tiết 1 câu — copy renderResultQuestionDetail() từ exam.js, chỉ đổi
 // id phần tử (admin-review-q-...) để không đụng id bên site học viên nếu
 // lỡ mở song song 2 tab.
-function renderAdminReviewQuestionDetail(q) {
+// ------------------------------------------------------------
+// Audio ở màn chi tiết kết quả (admin) — port đúng UX từ màn Đáp án bên
+// học viên (exam.js: toggleReviewQuestionAudio/setReviewAudioSpeed...):
+// pause/resume giữ nguyên vị trí (không phát lại từ đầu), thanh tiến độ
+// tua được, 4 mức tốc độ cố định 0.5x/0.75x/1x/1.5x. Dùng chung cho cả
+// audio riêng từng câu (q.audio_url) lẫn audio passage (passage.audio_url),
+// phân biệt bằng id truyền vào ("passage-<id>" cho passage).
+// ------------------------------------------------------------
+function toggleAdminReviewAudio(id, url) {
+  if (resultDetailState.playingAudioId === id && adminReviewAudio) {
+    if (adminReviewAudio.paused) {
+      adminReviewAudio.play().catch(e => console.log(e));
+      setAdminReviewAudioIcon(id, true);
+    } else {
+      adminReviewAudio.pause();
+      setAdminReviewAudioIcon(id, false);
+    }
+    return;
+  }
+
+  resetAdminReviewAudioUI(resultDetailState.playingAudioId);
+  stopAdminReviewAudio();
+
+  adminReviewAudio = new Audio(url);
+  resultDetailState.playingAudioId = id;
+  setAdminReviewAudioIcon(id, true);
+
+  const resetOnFinish = () => {
+    resetAdminReviewAudioUI(id);
+    if (resultDetailState.playingAudioId === id) {
+      resultDetailState.playingAudioId = null;
+    }
+  };
+  adminReviewAudio.onended = resetOnFinish;
+  adminReviewAudio.onerror = resetOnFinish;
+  adminReviewAudio.ontimeupdate = () => updateAdminReviewAudioProgress(id);
+
+  adminReviewAudio.play().catch(e => {
+    console.log(e);
+    resetOnFinish();
+  });
+}
+
+function setAdminReviewAudioIcon(id, isPlaying) {
+  if (!id) return;
+  const icon = document.getElementById(`admin-review-audio-icon-${id}`);
+  if (icon) icon.className = isPlaying ? 'ti ti-player-pause' : 'ti ti-player-play';
+}
+
+function updateAdminReviewAudioProgress(id) {
+  const bar = document.getElementById(`admin-review-audio-progress-${id}`);
+  if (!bar || !adminReviewAudio) return;
+  const duration = adminReviewAudio.duration;
+  if (!isFinite(duration) || duration <= 0) return;
+  bar.value = (adminReviewAudio.currentTime / duration) * 100;
+}
+
+function seekAdminReviewAudio(id, percent) {
+  if (resultDetailState.playingAudioId !== id || !adminReviewAudio) return;
+  const duration = adminReviewAudio.duration;
+  if (!isFinite(duration) || duration <= 0) return;
+  adminReviewAudio.currentTime = (parseFloat(percent) / 100) * duration;
+}
+
+function resetAdminReviewAudioUI(id) {
+  if (!id) return;
+  setAdminReviewAudioIcon(id, false);
+  const bar = document.getElementById(`admin-review-audio-progress-${id}`);
+  if (bar) bar.value = 0;
+  const speedGroup = document.getElementById(`admin-review-audio-speed-${id}`);
+  if (speedGroup) speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => b.classList.remove('active'));
+}
+
+function setAdminReviewAudioSpeed(id, rate, btnEl) {
+  if (resultDetailState.playingAudioId !== id || !adminReviewAudio) return;
+
+  const isActive = btnEl.classList.contains('active');
+  const group = btnEl.parentElement;
+  group.querySelectorAll('.exam-audio-speed-btn').forEach(b => b.classList.remove('active'));
+
+  if (isActive) {
+    adminReviewAudio.playbackRate = 1;
+    return;
+  }
+
+  adminReviewAudio.playbackRate = rate;
+  btnEl.classList.add('active');
+}
+
+// Render block nút play/pause + progress + speed, dùng chung cho câu hỏi
+// và passage — chỉ khác id/url truyền vào.
+function renderAdminReviewAudioControls(id, url) {
+  if (!url) return '';
+  return `
+    <div class="exam-audio-controls">
+      <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleAdminReviewAudio('${id}', '${url}')">
+        <i class="ti ti-player-play" id="admin-review-audio-icon-${id}"></i> Nghe audio
+      </button>
+      <input type="range" class="exam-audio-progress" id="admin-review-audio-progress-${id}"
+        min="0" max="100" step="0.1" value="0"
+        oninput="seekAdminReviewAudio('${id}', this.value)" />
+      <div class="exam-audio-speed-group" id="admin-review-audio-speed-${id}">
+        <button type="button" class="exam-audio-speed-btn" onclick="setAdminReviewAudioSpeed('${id}', 0.5, this)">0.5x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setAdminReviewAudioSpeed('${id}', 0.75, this)">0.75x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setAdminReviewAudioSpeed('${id}', 1, this)">1x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setAdminReviewAudioSpeed('${id}', 1.5, this)">1.5x</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderAdminReviewQuestionDetail(q, prevQuestion) {
   let answerHtml = '';
   const normalizedType = (q.question_type || '').trim().toLowerCase();
 
+  // "Dạng bài" (instruction_text của subsection) — dedup: chỉ hiện khi
+  // khác subsection với câu ngay trước đó.
+  let instructionHtml = '';
+  if (q.instruction_text && q.subsectionId !== prevQuestion?.subsectionId) {
+    instructionHtml = `
+      <div class="exam-instruction-box">
+        <div class="exam-instruction-text">${q.instruction_text}</div>
+        ${renderAdminReviewAudioControls(`subsection-${q.subsectionId}`, q.subsectionAudioUrl)}
+      </div>
+    `;
+  }
+
+  // Passage (đoạn văn dùng chung cho nhiều câu, vd Đọc hiểu/Ngữ pháp) —
+  // trước đây results.js select sẵn passage_id nhưng chưa từng fetch/render,
+  // nên màn admin luôn thiếu đoạn văn. Chỉ hiện 1 lần khi khác câu ngay
+  // trước đó (tránh lặp lại đoạn văn dài cho mỗi câu cùng nhóm).
+  let passageHtml = '';
+  if (q.passage_id && q.passage_id !== prevQuestion?.passage_id) {
+    const passage = resultDetailState.passagesMap[q.passage_id];
+    if (passage) {
+      passageHtml = `
+        <div class="exam-passage-box">
+          ${renderAdminReviewAudioControls(`passage-${q.passage_id}`, passage.audio_url)}
+          ${passage.content ? `<div class="exam-passage-content">${passage.content}</div>` : ''}
+        </div>
+      `;
+    }
+  }
+
   if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
-    const optionsHtml = q.choices.map(choiceValue => {
+    const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const optionsHtml = q.choices.map((choiceValue, i) => {
+      const label = labels[i] || (i + 1);
       const isSelected = q.selected_answer === choiceValue;
       const isCorrectChoice = q.correct_answer === choiceValue;
 
@@ -531,6 +854,7 @@ function renderAdminReviewQuestionDetail(q) {
 
       return `
         <div class="exam-choice-btn exam-review-choice ${cls}">
+          <span class="exam-choice-label">${label}</span>
           <span class="exam-choice-content">${choiceValue}</span>
           ${badge}
         </div>
@@ -554,10 +878,12 @@ function renderAdminReviewQuestionDetail(q) {
   }
 
   const feedbackHtml = q.explanation ? `
-    <div class="exam-review-feedback">💡 Feedback: ${q.explanation}</div>
+    <div class="exam-review-feedback">💡 Feedback:<br>${renderFeedbackMarkdown(q.explanation)}</div>
   ` : '';
 
   return `
+    ${instructionHtml}
+    ${passageHtml}
     <div class="exam-question-block exam-review-question-block" id="admin-review-q-${q.examQuestionId}">
       <div class="exam-question-number">
         Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>
@@ -566,6 +892,7 @@ function renderAdminReviewQuestionDetail(q) {
         </span>
       </div>
       <div class="exam-question-content">${q.question_text || ''}</div>
+      ${renderAdminReviewAudioControls(q.examQuestionId, q.audio_url)}
       ${answerHtml}
       ${feedbackHtml}
     </div>
@@ -600,7 +927,7 @@ function renderAdminReviewQuestionsList(questionsReview) {
   if (!questionsReview || questionsReview.length === 0) {
     return '<div class="empty-state">Không có câu nào khớp bộ lọc.</div>';
   }
-  return questionsReview.map(q => renderAdminReviewQuestionDetail(q)).join('');
+  return questionsReview.map((q, i) => renderAdminReviewQuestionDetail(q, questionsReview[i - 1])).join('');
 }
 
 // ── Màn chi tiết chính — PORT từ renderExamResultScreen() trong exam.js.

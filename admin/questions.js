@@ -258,7 +258,12 @@ function toggleQuestionPassageField() {
 // lọc theo đề thi) — được tính trước ở loadQuestionAdminList() vì việc lọc
 // theo đề thi cần đi xuyên qua exam_sections/exam_subsections/exam_questions,
 // không nhét gọn vào 1 URL PostgREST đơn giản như filter kỹ năng được.
-function buildQuestionListUrl(matchedIds, excludeIds) {
+// LƯU Ý: excludeIds ("Chưa gắn vào đề nào") KHÔNG nhét vào URL (not.in.(...))
+// nữa — trung tâm đã tạo đủ nhiều câu hỏi/đề khiến danh sách ID cần loại
+// trừ quá dài, vượt giới hạn độ dài URL -> PostgREST/hạ tầng trả 400. Việc
+// loại trừ này chuyển sang lọc phía client trong loadQuestionAdminList(),
+// đúng pattern search-box đang lọc trên currentRows sẵn có.
+function buildQuestionListUrl(matchedIds) {
   const skillFilter = document.getElementById('filter-question-skill')?.value || '';
   const sortDir = document.getElementById('sort-question-created')?.value === 'asc' ? 'asc' : 'desc';
 
@@ -272,10 +277,6 @@ function buildQuestionListUrl(matchedIds, excludeIds) {
 
   if (skillFilter) url += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
   if (Array.isArray(matchedIds)) url += `&id=in.(${matchedIds.join(',')})`;
-  // excludeIds: dùng cho filter "Chưa gắn vào đề nào" — loại các câu ĐÃ có
-  // mặt trong exam_questions (bất kể đề nào). Rỗng nghĩa là chưa câu nào
-  // được gắn -> khỏi thêm điều kiện gì (giữ nguyên toàn bộ danh sách).
-  if (Array.isArray(excludeIds) && excludeIds.length > 0) url += `&id=not.in.(${excludeIds.join(',')})`;
   return url;
 }
 
@@ -317,18 +318,38 @@ async function fetchQuestionIdsForExam(examId) {
   return Array.from(new Set(examQuestions.map(eq => eq.question_id)));
 }
 
+// PostgREST/Supabase mặc định chỉ trả TỐI ĐA 1000 dòng cho mỗi request (không
+// báo lỗi, chỉ cắt âm thầm). Hàm này lấy hết bằng cách phân trang qua header
+// Range — dùng cho các truy vấn có thể vượt 1000 dòng (exam_questions,
+// question_bank) để filter "Chưa gắn vào đề nào" không bị lọc thiếu.
+async function fetchAllRowsPaged(url) {
+  const PAGE = 1000;
+  const baseHeaders = await sbAuthedHeaders();
+  let all = [];
+  for (let from = 0; ; from += PAGE) {
+    const res = await fetch(url, {
+      headers: { ...baseHeaders, 'Range-Unit': 'items', 'Range': `${from}-${from + PAGE - 1}` }
+    });
+    if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+    const rows = await res.json();
+    all = all.concat(rows);
+    if (rows.length < PAGE) break;
+  }
+  return all;
+}
+
 // Lọc "Chưa gắn vào đề nào": lấy TOÀN BỘ question_id đã xuất hiện ở
 // exam_questions (không phân biệt đề nào), rồi loại trừ (not.in) khỏi
 // question_bank ở buildQuestionListUrl(). Đơn giản hơn đi 3 bước như
 // fetchQuestionIdsForExam() vì không cần biết câu đó thuộc đề nào, chỉ cần
 // biết "đã gắn hay chưa".
 async function fetchAllAssignedQuestionIds() {
-  const res = await fetch(
-    `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions?select=question_id`,
-    { headers: await sbAuthedHeaders() }
-  );
-  if (!res.ok) throw new Error(`Lỗi tải danh sách câu đã gắn đề thi: ${res.status}`);
-  const rows = await res.json();
+  let rows;
+  try {
+    rows = await fetchAllRowsPaged(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions?select=question_id&order=id.asc`);
+  } catch (e) {
+    throw new Error(`Lỗi tải danh sách câu đã gắn đề thi: ${e.message}`);
+  }
   return Array.from(new Set(rows.map(r => r.question_id)));
 }
 
@@ -357,10 +378,16 @@ async function loadQuestionAdminList() {
       }
     }
 
-    const res = await fetch(buildQuestionListUrl(matchedIds, excludeIds), { headers: await sbAuthedHeaders() });
-    if (!res.ok) throw new Error(`Lỗi tải danh sách câu hỏi: ${res.status}`);
+    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds));
 
-    questionsAdminState.currentRows = await res.json();
+    // Lọc "Chưa gắn vào đề nào" ở đây (phía client) thay vì nhét excludeIds
+    // vào URL — xem comment ở buildQuestionListUrl() lý do đổi.
+    if (Array.isArray(excludeIds) && excludeIds.length > 0) {
+      const excludeSet = new Set(excludeIds.map(String));
+      rows = rows.filter(r => !excludeSet.has(String(r.id)));
+    }
+
+    questionsAdminState.currentRows = rows;
     questionsAdminState.currentPage = 1; // reset về trang 1 mỗi khi tải lại (đổi filter/sort...)
     questionsAdminState.selectedIds.clear(); // dữ liệu mới -> bỏ chọn cũ cho an toàn
     renderQuestionAdminTable();
@@ -718,7 +745,7 @@ async function populateBulkExamDropdown() {
     const keepValue = select.value;
     select.innerHTML = '<option value="">— Chọn đề thi —</option>'
       + '<option value="__create_new__">+ Tạo đề thi mới…</option>'
-      + exams.map(ex => `<option value="${ex.id}">${escHtml(ex.title)}${ex.is_published ? '' : ' (nháp)'}</option>`).join('');
+      + exams.map(ex => `<option value="${ex.id}">${formatExamOptionLabel(ex)}</option>`).join('');
     if (keepValue) select.value = keepValue;
   } catch (err) {
     console.error('Lỗi nạp dropdown đề thi (bulk):', err);
@@ -774,7 +801,7 @@ async function onBulkExamSelectChange() {
           <input type="number" class="admin-input bulk-exam-section-create-time" data-skill-id="${g.skillId}" value="10" min="1" />
         </div>
         <div class="admin-form-group" style="margin-bottom:6px;">
-          <label>Hướng dẫn đề bài (dạng bài)</label>
+          <label>Hướng dẫn đề bài (dạng bài) — không bắt buộc</label>
           <textarea class="admin-input bulk-exam-section-create-instruction" data-skill-id="${g.skillId}" rows="2"
                      placeholder="Ví dụ: 問題1：（　）に なにを いれますか。A・B・C・D から いちばん いい ものを ひとつ えらんで ください。"></textarea>
         </div>
@@ -794,7 +821,7 @@ async function onBulkExamSelectChange() {
       <div class="bulk-exam-subsection-create-wrap" data-skill-id="${g.skillId}"
            style="display:none; margin-top:8px; padding:10px; border:1px dashed var(--border-md, #ccc); border-radius:8px;">
         <div class="admin-form-group" style="margin-bottom:6px;">
-          <label>Hướng dẫn đề bài (dạng bài mới)</label>
+          <label>Hướng dẫn đề bài (dạng bài mới) — không bắt buộc</label>
           <textarea class="admin-input bulk-exam-subsection-create-instruction" data-skill-id="${g.skillId}" rows="2"
                      placeholder="Ví dụ: 問題2：＿＿＿の ことばは どう かきますか。A・B・C・D から いちばん いい ものを ひとつ えらんで ください。"></textarea>
         </div>
@@ -942,8 +969,56 @@ async function loadBulkExamSectionsForSkill(examId, skillId) {
   const emptyMsg = document.querySelector(`.bulk-exam-section-empty-msg[data-skill-id="${skillId}"]`);
   if (!sectionSelect) return;
 
+  const exam = examLinkState.exams.find(e => String(e.id) === String(examId));
+
   try {
     const sections = await fetchExamSections(examId);
+
+    // ---- Nhánh exam_type = 'skill' ----
+    // Đề chỉ có đúng 1 section (ràng buộc nghiệp vụ ở exams.js) -> không
+    // cho chọn "Chọn phần" nữa, lấy thẳng section đó và so skill_id với
+    // kỹ năng của NHÓM câu hỏi đang xét (mỗi nhóm 1 skill khác nhau).
+    if (exam?.exam_type === 'skill') {
+      sectionSelect.style.display = 'none';
+      sectionSelect.innerHTML = '<option value="">— Chọn phần —</option>';
+
+      const onlySection = sections[0];
+      const group = bulkExamState.skillGroups.find(g => g.skillId === skillId);
+
+      if (!onlySection) {
+        if (group) { group.sectionId = ''; group.subsectionId = ''; }
+        if (emptyMsg) {
+          emptyMsg.textContent = 'Đề này chưa có phần nào. Vui lòng vào màn Quản lý đề thi để thêm phần trước.';
+          emptyMsg.style.display = 'block';
+        }
+        onBulkExamSectionChange(skillId, ''); // ẩn dropdown dạng bài
+        return;
+      }
+
+      const isMatch = String(onlySection.skill_id) === String(skillId);
+
+      if (!isMatch) {
+        if (group) { group.sectionId = ''; group.subsectionId = ''; }
+        const examSkillName = questionsAdminState.skills.find(sk => String(sk.id) === String(onlySection.skill_id))?.name
+          || `#${onlySection.skill_id}`;
+        const groupSkillName = group?.skillName || `#${skillId}`;
+        if (emptyMsg) {
+          emptyMsg.textContent = `Đề này thuộc kỹ năng ${examSkillName}, không khớp với câu hỏi ${groupSkillName} đang thêm`;
+          emptyMsg.style.display = 'block';
+        }
+        onBulkExamSectionChange(skillId, ''); // ẩn dropdown dạng bài
+        return;
+      }
+
+      // Khớp skill -> nạp thẳng dropdown "Chọn dạng bài" cho section duy
+      // nhất này, tái dùng onBulkExamSectionChange() có sẵn (đã tự cập
+      // nhật group.sectionId + nạp fetchExamSubsections).
+      if (emptyMsg) emptyMsg.style.display = 'none';
+      await onBulkExamSectionChange(skillId, onlySection.id);
+      return;
+    }
+
+    // ---- Nhánh exam_type = 'full' (giữ nguyên logic cũ) ----
     const matched = sections.filter(s => String(s.skill_id) === String(skillId));
 
     // Luôn có option "+ Tạo phần mới…" dù đề đã có phần khớp skill hay chưa
@@ -1004,6 +1079,29 @@ async function onBulkExamSectionChange(skillId, sectionId) {
 
   try {
     const subsections = await fetchExamSubsections(sectionId);
+
+    // Phần đã chọn CHƯA có dạng bài nào -> đa số trường hợp chỉ cần đúng 1
+    // dạng bài dùng chung cho cả phần (không cần chia nhỏ instruction_text
+    // theo từng mondai) -> tự tạo luôn 1 dạng bài rỗng (instruction_text: '')
+    // và chọn sẵn, bỏ hẳn bước phải mở mini-form + gõ hướng dẫn đề bài.
+    // Giáo viên vẫn có thể sửa lại instruction_text sau ở màn Quản lý đề thi,
+    // hoặc bấm "+ Tạo dạng bài mới…" ngay dưới đây nếu thật sự cần tách
+    // thêm dạng bài khác (vd đề có cả 問題1 lẫn 問題2).
+    if (subsections.length === 0) {
+      const autoSubsection = await createEmptyBulkExamSubsection(sectionId);
+      if (autoSubsection) {
+        if (group) group.subsectionId = autoSubsection.id;
+        subsectionSelect.style.display = '';
+        subsectionSelect.innerHTML = '<option value="">— Chọn dạng bài —</option>'
+          + '<option value="__create_new__">+ Tạo dạng bài mới…</option>'
+          + `<option value="${autoSubsection.id}">${escHtml(truncateText(stripHtml(autoSubsection.instruction_text) || '(Không có hướng dẫn riêng)', 60))}</option>`;
+        subsectionSelect.value = autoSubsection.id;
+        return;
+      }
+      // Tạo tự động thất bại (lỗi mạng/API) -> rơi về hành vi cũ: hiện dropdown
+      // rỗng, để giáo viên tự bấm "+ Tạo dạng bài mới…" thử lại thủ công.
+    }
+
     subsectionSelect.style.display = '';
     // Luôn có option "+ Tạo dạng bài mới…" — kể cả khi phần đã có sẵn dạng
     // bài, giáo viên có thể muốn tách thêm 1 mondai khác (vd 問題2) trong
@@ -1011,10 +1109,37 @@ async function onBulkExamSectionChange(skillId, sectionId) {
     subsectionSelect.innerHTML = '<option value="">— Chọn dạng bài —</option>'
       + '<option value="__create_new__">+ Tạo dạng bài mới…</option>'
       + subsections.map(sub =>
-          `<option value="${sub.id}">${escHtml(truncateText(stripHtml(sub.instruction_text), 60))}</option>`
+          `<option value="${sub.id}">${escHtml(truncateText(stripHtml(sub.instruction_text) || '(Không có hướng dẫn riêng)', 60))}</option>`
         ).join('');
   } catch (err) {
     console.error(`Lỗi nạp danh sách dạng bài cho kỹ năng ${skillId} (bulk):`, err);
+  }
+}
+
+// Tạo 1 exam_subsection rỗng (instruction_text: '') cho section đã có sẵn
+// nhưng chưa có dạng bài nào — dùng bởi auto-create trong
+// onBulkExamSectionChange(). Trả về null nếu lỗi (để chỗ gọi tự fallback
+// về hành vi thủ công cũ thay vì làm vỡ luồng).
+async function createEmptyBulkExamSubsection(sectionId) {
+  try {
+    const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_subsections`, {
+      method: 'POST',
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
+      body: JSON.stringify({
+        exam_section_id: sectionId,
+        instruction_text: '',
+        order_index: 0
+      })
+    });
+    if (!res.ok) {
+      console.error('Lỗi tự tạo dạng bài rỗng:', res.status, await res.text().catch(() => ''));
+      return null;
+    }
+    const [newSubsection] = await res.json();
+    return newSubsection;
+  } catch (err) {
+    console.error('Lỗi không xác định khi tự tạo dạng bài rỗng:', err);
+    return null;
   }
 }
 
@@ -1067,11 +1192,9 @@ async function handleBulkExamSectionCreateConfirm(skillId) {
     timeInput?.focus();
     return;
   }
-  if (!instructionText) {
-    if (errorEl) errorEl.textContent = 'Vui lòng nhập hướng dẫn đề bài.';
-    instructionInput?.focus();
-    return;
-  }
+  // instructionText để trống là hợp lệ — nhiều đề chỉ có đúng 1 dạng bài
+  // dùng chung cho cả phần, không cần chia nhỏ hướng dẫn theo từng mondai.
+  // Có thể bổ sung/sửa lại instruction_text sau ở màn Quản lý đề thi.
 
   const originalText = confirmBtn.textContent;
   confirmBtn.disabled = true;
@@ -1182,14 +1305,10 @@ async function handleBulkExamSubsectionCreateConfirm(skillId) {
     return;
   }
 
-  const instructionText = instructionInput?.value.trim();
+  const instructionText = instructionInput?.value.trim() || '';
   if (errorEl) errorEl.textContent = '';
 
-  if (!instructionText) {
-    if (errorEl) errorEl.textContent = 'Vui lòng nhập hướng dẫn đề bài.';
-    instructionInput?.focus();
-    return;
-  }
+  // Để trống là hợp lệ — xem giải thích ở handleBulkExamSectionCreateConfirm().
 
   const originalText = confirmBtn.textContent;
   confirmBtn.disabled = true;
@@ -1306,6 +1425,11 @@ async function handleBulkExamConfirm() {
 
     closeBulkExamModal();
     clearQuestionSelection();
+    // Load lại bảng ngay tại chỗ theo đúng filter đang chọn (đặc biệt quan
+    // trọng với filter "Chưa gắn vào đề nào" — các câu vừa thêm cần biến
+    // mất khỏi danh sách ngay, không bắt admin phải chuyển tab rồi quay
+    // lại mới thấy cập nhật).
+    await loadQuestionAdminList();
     alert('Đã thêm các câu hỏi đã chọn vào đề thi.');
   } catch (err) {
     console.error('Lỗi thêm hàng loạt câu hỏi vào đề thi:', err);
@@ -1715,7 +1839,7 @@ async function fetchExamsList() {
   // Lấy cả nháp lẫn published — admin cần thấy hết để gắn câu hỏi vào đề
   // đang soạn dở. RLS bảng exams yêu cầu auth (giống question_bank) nên
   // dùng sbAuthedHeaders() thay vì sbHeaders().
-  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,is_published&order=created_at.desc`;
+  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,exam_type,is_published&order=created_at.desc`;
   const res = await fetch(url, { headers: await sbAuthedHeaders() });
   if (!res.ok) throw new Error(`Lỗi tải danh sách đề thi: ${res.status}`);
 
@@ -1724,10 +1848,24 @@ async function fetchExamsList() {
   return examLinkState.exams;
 }
 
+// Nhãn hiển thị dùng chung cho các dropdown "Thêm vào đề thi" (form đơn +
+// bulk): kèm loại đề (Full/Skill) để giáo viên phân biệt nhanh, không phải
+// mở từng đề ra xem. Chỉ đổi label hiển thị — value vẫn là exam.id, chưa
+// đụng tới logic chọn phần/dạng bài phía sau.
+function formatExamOptionLabel(exam) {
+  const typeLabel = exam.exam_type === 'skill' ? 'Skill' : exam.exam_type === 'full' ? 'Full' : '—';
+  const draftSuffix = exam.is_published ? '' : ' (nháp)';
+  return `${escHtml(exam.title)} (${typeLabel})${draftSuffix}`;
+}
+
 async function fetchExamSections(examId) {
   const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_sections`
     + `?exam_id=eq.${encodeURIComponent(examId)}`
-    + `&select=id,skill_id,title,order_index&order=order_index.asc`;
+    // time_limit_seconds: ban đầu hàm này không cần field này (chỉ dùng
+    // cho dropdown chọn section ở modal bulk), nhưng exams.js giờ dùng lại
+    // chính hàm này để điền sẵn "Thời gian làm bài" khi sửa đề skill ->
+    // thêm vào đây cho đủ, không viết thêm hàm fetch riêng trùng lặp.
+    + `&select=id,skill_id,title,time_limit_seconds,order_index&order=order_index.asc`;
   const res = await fetch(url, { headers: await sbAuthedHeaders() });
   if (!res.ok) throw new Error(`Lỗi tải danh sách phần thi: ${res.status}`);
   return res.json();
@@ -1835,7 +1973,7 @@ async function populateExamLinkExamDropdown() {
     const keepValue = select.value;
     select.innerHTML = '<option value="">— Không thêm vào đề nào —</option>'
       + '<option value="__create_new__">+ Tạo đề thi mới…</option>'
-      + exams.map(ex => `<option value="${ex.id}">${escHtml(ex.title)}${ex.is_published ? '' : ' (nháp)'}</option>`).join('');
+      + exams.map(ex => `<option value="${ex.id}">${formatExamOptionLabel(ex)}</option>`).join('');
     if (keepValue) select.value = keepValue;
   } catch (err) {
     console.error('Lỗi nạp dropdown đề thi:', err);
@@ -1958,12 +2096,18 @@ function handleExamCreateCancel() {
   document.getElementById('question-exam-create-title').value = '';
 }
 
-// Nạp exam_sections của đề đang chọn, LỌC theo skill_id đang chọn ở đầu
-// form câu hỏi (#question-skill). Không có phần khớp -> hiện thông báo nhẹ
-// thay vì dropdown rỗng.
+// Nạp exam_sections của đề đang chọn.
+// - exam_type = 'full': LỌC theo skill_id đang chọn ở đầu form câu hỏi
+//   (#question-skill), hiện dropdown "Chọn phần" như cũ.
+// - exam_type = 'skill': đề chỉ có đúng 1 section (ràng buộc nghiệp vụ ở
+//   exams.js) -> lấy thẳng section đó, ẨN dropdown "Chọn phần" (không cần
+//   người dùng chọn gì), rồi so skill_id của section với skill đang chọn:
+//   khớp -> nạp thẳng dropdown "Chọn dạng bài"; không khớp -> báo lỗi rõ
+//   ràng, ẩn dropdown dạng bài.
 async function loadExamLinkSections(examId) {
   const sectionSelect = document.getElementById('question-exam-section-select');
   const emptyMsg = document.getElementById('question-exam-section-empty-msg');
+  const subsectionWrap = document.getElementById('question-exam-subsection-wrap');
   const currentSkillId = document.getElementById('question-skill')?.value;
 
   if (!currentSkillId) {
@@ -1975,13 +2119,65 @@ async function loadExamLinkSections(examId) {
       emptyMsg.textContent = 'Vui lòng chọn Kỹ năng ở trên trước khi chọn phần thi.';
       emptyMsg.style.display = 'block';
     }
+    if (subsectionWrap) subsectionWrap.style.display = 'none';
     return;
   }
+
+  const exam = examLinkState.exams.find(e => String(e.id) === String(examId));
 
   try {
     const sections = await fetchExamSections(examId);
     examLinkState.sections = sections;
 
+    // ---- Nhánh exam_type = 'skill' ----
+    if (exam?.exam_type === 'skill') {
+      // Luôn ẩn dropdown "Chọn phần" ở nhánh này — section được lấy thẳng,
+      // không cần người dùng chọn.
+      if (sectionSelect) {
+        sectionSelect.innerHTML = '<option value="">— Chọn phần —</option>';
+        sectionSelect.style.display = 'none';
+      }
+
+      const onlySection = sections[0];
+
+      if (!onlySection) {
+        if (emptyMsg) {
+          emptyMsg.textContent = 'Đề này chưa có phần nào. Vui lòng vào màn Quản lý đề thi để thêm phần trước.';
+          emptyMsg.style.display = 'block';
+        }
+        if (subsectionWrap) subsectionWrap.style.display = 'none';
+        return;
+      }
+
+      const isMatch = String(onlySection.skill_id) === String(currentSkillId);
+
+      if (!isMatch) {
+        const examSkillName = questionsAdminState.skills.find(sk => String(sk.id) === String(onlySection.skill_id))?.name
+          || `#${onlySection.skill_id}`;
+        const questionSkillName = questionsAdminState.skills.find(sk => String(sk.id) === String(currentSkillId))?.name
+          || `#${currentSkillId}`;
+        if (emptyMsg) {
+          emptyMsg.textContent = `Đề này thuộc kỹ năng ${examSkillName}, không khớp với câu hỏi ${questionSkillName} đang tạo`;
+          emptyMsg.style.display = 'block';
+        }
+        if (subsectionWrap) subsectionWrap.style.display = 'none';
+        return;
+      }
+
+      // Khớp skill -> nạp thẳng dropdown "Chọn dạng bài" cho section duy
+      // nhất này. Gán value ẩn vào sectionSelect (dù đang display:none) để
+      // onExamLinkSectionChange() đọc đúng sectionId khi tái sử dụng, và để
+      // logic đọc giá trị lúc submit (dòng ~2388) không cần sửa gì thêm.
+      if (emptyMsg) emptyMsg.style.display = 'none';
+      if (sectionSelect) {
+        sectionSelect.innerHTML = `<option value="${onlySection.id}" selected>${escHtml(onlySection.title || '(Chưa đặt tên phần)')}</option>`;
+        sectionSelect.value = onlySection.id;
+      }
+      await onExamLinkSectionChange();
+      return;
+    }
+
+    // ---- Nhánh exam_type = 'full' (giữ nguyên logic cũ) ----
     const matched = sections.filter(s => String(s.skill_id) === String(currentSkillId));
 
     if (matched.length === 0) {
@@ -1995,6 +2191,7 @@ async function loadExamLinkSections(examId) {
         emptyMsg.textContent = `Đề này chưa có phần ${skillName}`;
         emptyMsg.style.display = 'block';
       }
+      if (subsectionWrap) subsectionWrap.style.display = 'none';
       return;
     }
 
@@ -2030,13 +2227,33 @@ async function onExamLinkSectionChange() {
 
   try {
     const subsections = await fetchExamSubsections(sectionId);
+
+    // Section chưa có dạng bài nào -> tự tạo 1 dạng bài rỗng (instruction_text:
+    // '') và chọn sẵn, đồng bộ hành vi với flow bulk (onBulkExamSectionChange).
+    // Form này không có mini-form tạo subsection riêng nên nếu không tự tạo,
+    // giáo viên sẽ bị kẹt hẳn (dropdown trống, không có lối nào để tiếp tục).
+    if (subsections.length === 0) {
+      const autoSubsection = await createEmptyBulkExamSubsection(sectionId);
+      if (autoSubsection) {
+        examLinkState.subsections = [autoSubsection];
+        if (subsectionWrap) subsectionWrap.style.display = 'block';
+        if (subsectionSelect) {
+          subsectionSelect.innerHTML =
+            `<option value="${autoSubsection.id}">${escHtml(truncateText(stripHtml(autoSubsection.instruction_text) || '(Không có hướng dẫn riêng)', 60))}</option>`;
+          subsectionSelect.value = autoSubsection.id;
+        }
+        return;
+      }
+      // Tạo tự động thất bại -> rơi xuống hiển thị dropdown rỗng như cũ.
+    }
+
     examLinkState.subsections = subsections;
 
     if (subsectionWrap) subsectionWrap.style.display = 'block';
     if (subsectionSelect) {
       subsectionSelect.innerHTML = '<option value="">— Chọn dạng bài —</option>' +
         subsections.map(sub =>
-          `<option value="${sub.id}">${escHtml(truncateText(stripHtml(sub.instruction_text), 60))}</option>`
+          `<option value="${sub.id}">${escHtml(truncateText(stripHtml(sub.instruction_text) || '(Không có hướng dẫn riêng)', 60))}</option>`
         ).join('');
     }
   } catch (err) {
@@ -2091,7 +2308,7 @@ function resetExamLinkBlock() {
 async function fetchQuestionExamUsage(questionId) {
   const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions`
     + `?question_id=eq.${encodeURIComponent(questionId)}`
-    + `&select=id,exam_subsections(instruction_text,exam_sections(title,exams(title)))`;
+    + `&select=id,exam_subsections(instruction_text,exam_sections(title,exams(title,exam_type)))`;
   const res = await fetch(url, { headers: await sbAuthedHeaders() });
   if (!res.ok) throw new Error(`Lỗi kiểm tra câu hỏi đang thuộc đề thi nào: ${res.status}`);
   return res.json();
@@ -2117,9 +2334,15 @@ async function loadAndRenderQuestionExamUsage(questionId) {
 
     const items = rows.map(r => {
       const examTitle = r.exam_subsections?.exam_sections?.exams?.title || '(Không rõ đề)';
+      const examType = r.exam_subsections?.exam_sections?.exams?.exam_type;
       const sectionTitle = r.exam_subsections?.exam_sections?.title || '(Không rõ phần)';
       const subInstruction = truncateText(stripHtml(r.exam_subsections?.instruction_text || ''), 60);
-      return `<li>${escHtml(examTitle)} - ${escHtml(sectionTitle)} - ${escHtml(subInstruction)}</li>`;
+      // Đề exam_type='skill' chỉ có đúng 1 section (không có ý nghĩa phân
+      // biệt) -> bỏ [Tên section] khỏi chuỗi hiển thị, chỉ còn Đề - Dạng bài.
+      const parts = examType === 'skill'
+        ? [examTitle, subInstruction]
+        : [examTitle, sectionTitle, subInstruction];
+      return `<li>${parts.map(escHtml).join(' - ')}</li>`;
     }).join('');
 
     container.innerHTML = `
@@ -2544,6 +2767,55 @@ async function uploadAndInsertQuestionTextImage(file) {
   }
 }
 
+// ── Định dạng markdown đơn giản (bold/italic) cho textarea Feedback ──────
+// Khác với #question-text (contenteditable + execCommand), #question-explanation
+// là textarea thường -> lưu text thuần dạng markdown (**đậm**, *nghiêng*), phần
+// hiển thị cho học viên sẽ tự parse 2 ký hiệu này ở nơi render feedback.
+// Nếu đang bôi đen 1 đoạn: bọc đoạn đó bằng cặp ký hiệu.
+// Nếu không bôi đen gì: chèn cặp ký hiệu rỗng và đặt con trỏ vào giữa để gõ tiếp.
+function applyExplanationMarkdown(marker) {
+  const textarea = document.getElementById('question-explanation');
+  if (!textarea) return;
+
+  textarea.focus();
+
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const value = textarea.value;
+  const selectedText = value.slice(start, end);
+
+  const newValue = value.slice(0, start) + marker + selectedText + marker + value.slice(end);
+  textarea.value = newValue;
+
+  let cursorStart, cursorEnd;
+  if (selectedText.length > 0) {
+    // Giữ nguyên đoạn vừa bọc ở trạng thái được chọn, để gõ tiếp/bọc thêm lần nữa vẫn hiểu đúng.
+    cursorStart = start + marker.length;
+    cursorEnd = cursorStart + selectedText.length;
+  } else {
+    // Không có gì được chọn -> đặt con trỏ vào giữa cặp ký hiệu vừa chèn.
+    cursorStart = start + marker.length;
+    cursorEnd = cursorStart;
+  }
+  textarea.setSelectionRange(cursorStart, cursorEnd);
+}
+
+// Textarea thường không tự có phím tắt Ctrl+B/Ctrl+I như contenteditable
+// (#question-text được trình duyệt hỗ trợ sẵn qua execCommand). Bắt sự
+// kiện keydown thủ công để #question-explanation có trải nghiệm tương tự.
+function handleExplanationKeydown(e) {
+  const isModifierPressed = e.ctrlKey || e.metaKey; // metaKey = Cmd trên Mac
+  if (!isModifierPressed) return;
+
+  if (e.key === 'b' || e.key === 'B') {
+    e.preventDefault();
+    applyExplanationMarkdown('**');
+  } else if (e.key === 'i' || e.key === 'I') {
+    e.preventDefault();
+    applyExplanationMarkdown('*');
+  }
+}
+
 // ── Upload audio lên Supabase Storage (bucket exam-audio) ────────────────
 // Dùng thẳng supabaseClient.storage (client đã khởi tạo sẵn trong
 // admin.js) thay vì tự gọi fetch REST — đây là cách chuẩn của supabase-js
@@ -2619,6 +2891,10 @@ function initQuestionFormControls() {
   document.getElementById('question-text-underline-btn')?.addEventListener('click', () => applyQuestionTextFormat('underline'));
   document.getElementById('question-text')?.addEventListener('keyup', syncRichTextToolbarState);
   document.getElementById('question-text')?.addEventListener('mouseup', syncRichTextToolbarState);
+
+  document.getElementById('question-explanation-bold-btn')?.addEventListener('click', () => applyExplanationMarkdown('**'));
+  document.getElementById('question-explanation-italic-btn')?.addEventListener('click', () => applyExplanationMarkdown('*'));
+  document.getElementById('question-explanation')?.addEventListener('keydown', handleExplanationKeydown);
 
   document.getElementById('question-text-image-btn')?.addEventListener('click', () => {
     document.getElementById('question-text-image-file')?.click();
