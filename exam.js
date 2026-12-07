@@ -53,6 +53,8 @@ state.examState = state.examState || {
   saveStatus: {},                // { [exam_questions.id]: { status: 'saving'|'saved'|'error', message } } — trạng thái autosave từng câu
   sectionsById: {},              // { [exam_section_id]: section row (title, time_limit_seconds...) } — build lúc load đề
   lockedSections: {},            // { [exam_section_id]: true } — section đã hết giờ, khóa input
+  playingReviewAudioId: null,    // examQuestionId của audio đang phát ở màn Đáp án (renderResultQuestionDetail),
+                                  // dùng để đổi icon play/pause đúng nút — null = không có gì đang phát
   timerActiveSectionId: null,    // section_id đang chạy đồng hồ, dùng để phát hiện khi nào cần khởi động lại timer
   currentSectionTimerId: null    // id trả về từ setInterval, dùng để clearInterval khi đổi section
 };
@@ -794,7 +796,11 @@ function flattenExamStructure(structure) {
           sectionId: section.id,
           sectionTitle: section.title,
           subsectionId: subsection.id,
-          instruction_text: subsection.instruction_text
+          instruction_text: subsection.instruction_text,
+          // Đặt tên khác qb.audio_url (audio riêng từng câu, nằm trong
+          // current.question_bank.audio_url) để tránh nhầm lẫn — đây là
+          // audio DÙNG CHUNG cho cả dạng bài (vd 1 file nghe cho cả problem 1).
+          subsectionAudioUrl: subsection.audio_url
         });
       });
     });
@@ -837,7 +843,7 @@ async function loadExamStructure(examId) {
   try {
     const { data: sections, error: sectionsError } = await supabaseClient
       .from('exam_sections')
-      .select('id, exam_id, skill_id, title, time_limit_seconds, order_index')
+      .select('id, exam_id, skill_id, title, time_limit_seconds, order_index, skills ( code )')
       .eq('exam_id', examId)
       .order('order_index', { ascending: true });
 
@@ -852,7 +858,7 @@ async function loadExamStructure(examId) {
     if (sectionIds.length > 0) {
       const { data: subsections, error: subsectionsError } = await supabaseClient
         .from('exam_subsections')
-        .select('id, exam_section_id, instruction_text, order_index')
+        .select('id, exam_section_id, instruction_text, audio_url, order_index')
         .in('exam_section_id', sectionIds)
         .order('order_index', { ascending: true });
 
@@ -978,10 +984,27 @@ function renderExamTaking() {
 
   // Instruction của subsection hiện tại — tự đổi khi qua câu thuộc subsection khác
   // vì luôn đọc trực tiếp từ current.instruction_text mỗi lần render.
+  //
+  // Audio dùng chung của dạng bài: giống thi JLPT thật, chỉ phát 1 lần —
+  // sau khi bấm "Nghe audio" thì disable nút luôn (đổi text + icon), tránh
+  // học viên bấm lại giữa chừng làm audio restart từ đầu. Trạng thái
+  // "đã bấm nghe" lưu theo subsectionId trong state.examState (Set), để
+  // nút vẫn disable đúng khi re-render do chuyển câu trong cùng dạng bài
+  // (goToQuestionIndex() đã sửa để audio không bị dừng khi đó).
+  state.examState.playedSubsectionAudioIds = state.examState.playedSubsectionAudioIds || new Set();
+  const subsectionAudioPlayed = current.subsectionId &&
+    state.examState.playedSubsectionAudioIds.has(current.subsectionId);
+
   html += `
     <div class="exam-instruction-box">
       <div class="exam-instruction-label">${current.sectionTitle || ''}</div>
       <div class="exam-instruction-text">${current.instruction_text || ''}</div>
+      ${current.subsectionAudioUrl ? `
+        <button class="btn btn-outline exam-audio-btn" ${subsectionAudioPlayed ? 'disabled' : ''}
+          onclick="playSubsectionAudioOnce('${current.subsectionId}', '${current.subsectionAudioUrl}')" style="margin-top:10px;">
+          <i class="ti ti-player-play"></i> ${subsectionAudioPlayed ? 'Đã nghe audio' : 'Nghe audio'}
+        </button>
+      ` : ''}
     </div>
   `;
 
@@ -995,9 +1018,19 @@ function renderExamTaking() {
 
   // Passage dùng chung cho các câu cùng passage_id — hiện phía trên câu hỏi
   if (passage) {
+    // Ẩn tiêu đề passage riêng ở skill Đọc hiểu (reading) trong màn LÀM BÀI —
+    // theo yêu cầu, không đụng tới màn Đáp án (renderResultPassageBox vẫn
+    // hiện title bình thường, không thuộc phạm vi thay đổi này).
+    const currentSection = state.examState.sectionsById[current.sectionId];
+    // isReadingSection: tên biến giữ nguyên từ lúc chỉ áp dụng cho Đọc hiểu,
+    // nay đã mở rộng ẩn title cho cả Ngữ pháp (grammar) — cả 2 skill này
+    // dùng chung 1 đoạn văn/mondai nên tiêu đề riêng của passage là dư thừa.
+    const isReadingSection = currentSection?.skills?.code === 'reading' || currentSection?.skills?.code === 'grammar';
+    const showPassageTitle = passage.title && !isReadingSection;
+
     html += `
       <div class="exam-passage-box">
-        ${passage.title ? `<div class="exam-passage-title">${passage.title}</div>` : ''}
+        ${showPassageTitle ? `<div class="exam-passage-title">${passage.title}</div>` : ''}
         ${passage.audio_url ? `
           <button class="btn btn-outline exam-audio-btn" onclick="playExamAudio('${passage.audio_url}')">
             <i class="ti ti-player-play"></i> Nghe đoạn hội thoại
@@ -1019,9 +1052,15 @@ function renderExamTaking() {
   html += `<div class="exam-question-content">${qb.question_text || ''}</div>`;
 
   if (qb.audio_url) {
+    // Cùng nguyên tắc "chỉ nghe 1 lần" như audio dùng chung của dạng bài
+    // (playSubsectionAudioOnce) — theo dõi theo current.id (từng câu) thay
+    // vì subsectionId, vì đây là audio riêng của câu này, không dùng chung.
+    state.examState.playedQuestionAudioIds = state.examState.playedQuestionAudioIds || new Set();
+    const questionAudioPlayed = state.examState.playedQuestionAudioIds.has(current.id);
     html += `
-      <button class="btn btn-outline exam-audio-btn" onclick="playExamAudio('${qb.audio_url}')">
-        <i class="ti ti-player-play"></i> Nghe audio
+      <button class="btn btn-outline exam-audio-btn" ${questionAudioPlayed ? 'disabled' : ''}
+        onclick="playQuestionAudioOnce('${current.id}', '${qb.audio_url}')">
+        <i class="ti ti-player-play"></i> ${questionAudioPlayed ? 'Đã nghe audio' : 'Nghe audio'}
       </button>
     `;
   }
@@ -1083,7 +1122,7 @@ function renderExamTaking() {
   // phần (đúng yêu cầu "Nộp bài" luôn hiển thị, cho nộp sớm từ trước).
   html += `
     <div class="exam-submit-whole-link-wrap">
-      <button class="exam-submit-whole-link" onclick="submitExamAttempt()">
+      <button class="exam-submit-whole-link exam-submit-trigger-btn" onclick="submitExamAttempt()">
         Hoặc nộp toàn bộ bài thi ngay bây giờ
       </button>
     </div>
@@ -1136,6 +1175,28 @@ function renderQuestionNavGrid(sectionId, activeGlobalIndex) {
 function goToQuestionIndex(globalIndex) {
   const flatQuestions = state.examState.flatQuestions;
   if (globalIndex < 0 || globalIndex >= flatQuestions.length) return;
+
+  // Dừng audio của câu đang xem trước khi nhảy sang câu khác — hàm này
+  // dùng chung cho cả lưới số câu lẫn nút Câu trước/sau (goToPrevQuestion/
+  // goToNextQuestion đều gọi qua đây), nên chỉ cần chèn 1 chỗ.
+  //
+  // NGOẠI LỆ: audio DÙNG CHUNG cho cả dạng bài (subsectionAudioUrl) phải
+  // phát LIÊN TỤC xuyên suốt các câu trong CÙNG 1 dạng bài, không bị dừng/
+  // phát lại mỗi lần đổi câu — khác với audio riêng từng câu (qb.audio_url,
+  // vẫn dừng bình thường như cũ vì sang câu khác là nội dung audio khác).
+  const currentQ = flatQuestions[state.examState.currentQuestionIndex];
+  const nextQ = flatQuestions[globalIndex];
+  const isSameSharedSubsectionAudio =
+    currentQ && nextQ &&
+    currentQ.subsectionId === nextQ.subsectionId &&
+    currentQ.subsectionAudioUrl &&
+    state.currentAudio && state.currentAudio.src &&
+    state.currentAudio.src.indexOf(currentQ.subsectionAudioUrl) !== -1;
+
+  if (!isSameSharedSubsectionAudio) {
+    stopCurrentAudio();
+  }
+
   state.examState.currentQuestionIndex = globalIndex;
   renderExamTaking();
 }
@@ -1383,6 +1444,180 @@ function playExamAudio(url) {
   state.currentAudio.play().catch(e => console.log(e));
 }
 
+// Audio dùng chung cho cả dạng bài — chỉ cho phát 1 lần (giống điều kiện
+// thi JLPT thật). Đánh dấu đã nghe theo subsectionId rồi render lại để
+// nút tự disable ngay, cả khi chuyển câu trong cùng dạng bài sau đó.
+function playSubsectionAudioOnce(subsectionId, url) {
+  state.examState.playedSubsectionAudioIds = state.examState.playedSubsectionAudioIds || new Set();
+  if (state.examState.playedSubsectionAudioIds.has(subsectionId)) return; // phòng double-click trước khi kịp re-render
+  state.examState.playedSubsectionAudioIds.add(subsectionId);
+  playExamAudio(url);
+  renderExamTaking();
+}
+
+// Audio riêng của 1 câu hỏi — cùng nguyên tắc chỉ phát 1 lần, nhưng đánh
+// dấu theo examQuestionId (current.id) thay vì subsectionId, vì mỗi câu có
+// nội dung audio khác nhau, không liên quan gì đến câu khác trong cùng
+// dạng bài.
+function playQuestionAudioOnce(examQuestionId, url) {
+  state.examState.playedQuestionAudioIds = state.examState.playedQuestionAudioIds || new Set();
+  if (state.examState.playedQuestionAudioIds.has(examQuestionId)) return; // phòng double-click trước khi kịp re-render
+  state.examState.playedQuestionAudioIds.add(examQuestionId);
+  playExamAudio(url);
+  renderExamTaking();
+}
+
+// ------------------------------------------------------------
+// Nghe lại audio ở màn Đáp án (renderResultQuestionDetail) — CHỈ màn này
+// có yêu cầu icon play/pause đổi theo trạng thái, màn làm bài (playExamAudio
+// ở trên) không cần nên giữ nguyên, không đụng vào.
+// Vẫn tái dùng state.currentAudio/stopCurrentAudio() có sẵn — không tạo
+// audio element hay cơ chế phát mới, chỉ thêm phần track id câu đang phát
+// để biết đường đổi icon đúng nút.
+// ------------------------------------------------------------
+function toggleReviewQuestionAudio(examQuestionId, url) {
+  // Bấm đúng nút đang gắn với state.currentAudio hiện tại (dù đang phát hay
+  // đang tạm dừng) -> pause()/play() TẠI CHỖ, không tạo lại Audio mới, không
+  // gọi stopCurrentAudio() -> giữ nguyên currentTime, tiếp tục đúng vị trí
+  // đã dừng thay vì phát lại từ đầu.
+  if (state.examState.playingReviewAudioId === examQuestionId && state.currentAudio) {
+    if (state.currentAudio.paused) {
+      state.currentAudio.play().catch(e => console.log(e));
+      setReviewAudioIcon(examQuestionId, true);
+    } else {
+      state.currentAudio.pause();
+      setReviewAudioIcon(examQuestionId, false);
+    }
+    return;
+  }
+
+  // Bấm sang 1 audio khác (câu/passage khác) -> đây mới là lúc cần dừng hẳn
+  // + unload audio cũ (đổi bài thật sự, không thể "tiếp tục" audio cũ được
+  // nữa), rồi tải audio mới và phát từ đầu.
+  resetReviewAudioUI(state.examState.playingReviewAudioId);
+  stopCurrentAudio();
+
+  state.currentAudio = new Audio(url);
+  state.examState.playingReviewAudioId = examQuestionId;
+  setReviewAudioIcon(examQuestionId, true);
+
+  const resetOnFinish = () => {
+    resetReviewAudioUI(examQuestionId);
+    if (state.examState.playingReviewAudioId === examQuestionId) {
+      state.examState.playingReviewAudioId = null;
+    }
+  };
+  state.currentAudio.onended = resetOnFinish;
+  state.currentAudio.onerror = resetOnFinish;
+
+  // Cập nhật thanh tiến độ theo tiến trình phát thật (currentTime/duration)
+  // — chạy liên tục trong lúc phát, KHÔNG chạy khi đang bị người dùng kéo
+  // (kéo dùng seekReviewAudio() riêng, xử lý trực tiếp trên state.currentAudio).
+  state.currentAudio.ontimeupdate = () => updateReviewAudioProgress(examQuestionId);
+
+  state.currentAudio.play().catch(e => {
+    console.log(e);
+    resetOnFinish();
+  });
+}
+
+function setReviewAudioIcon(examQuestionId, isPlaying) {
+  if (!examQuestionId) return;
+  const icon = document.getElementById(`review-audio-icon-${examQuestionId}`);
+  if (icon) icon.className = isPlaying ? 'ti ti-player-pause' : 'ti ti-player-play';
+}
+
+// Đồng bộ thanh <input type="range"> theo vị trí phát thật. Bỏ qua nếu chưa
+// có duration hợp lệ (đang tải metadata) để tránh chia cho 0/NaN.
+function updateReviewAudioProgress(examQuestionId) {
+  const bar = document.getElementById(`review-audio-progress-${examQuestionId}`);
+  if (!bar || !state.currentAudio) return;
+  const duration = state.currentAudio.duration;
+  if (!isFinite(duration) || duration <= 0) return;
+  bar.value = (state.currentAudio.currentTime / duration) * 100;
+}
+
+// Học viên kéo thanh tiến độ để tua tới vị trí khác — CHỈ tua được audio
+// đang thật sự phát (khớp id đang track), bấm/kéo thanh của nút không phải
+// đang phát thì bỏ qua (không có audio nào gắn với nó để tua).
+function seekReviewAudio(examQuestionId, percent) {
+  if (state.examState.playingReviewAudioId !== examQuestionId || !state.currentAudio) return;
+  const duration = state.currentAudio.duration;
+  if (!isFinite(duration) || duration <= 0) return;
+  state.currentAudio.currentTime = (parseFloat(percent) / 100) * duration;
+}
+
+// Đổi tốc độ phát — PER-AUDIO: chỉ áp dụng cho đúng audio đang gắn
+// (playingReviewAudioId khớp), không "dính" sang audio khác. Không cần tự
+// reset về 1x khi chuyển bài vì mỗi lần chuyển sang audio khác đều tạo
+// `new Audio()` mới (xem toggleReviewQuestionAudio), mà Audio mới luôn mặc
+// định playbackRate = 1 sẵn.
+function setReviewAudioSpeed(examQuestionId, rate, btnEl) {
+  if (state.examState.playingReviewAudioId !== examQuestionId || !state.currentAudio) return;
+  state.currentAudio.playbackRate = rate;
+
+  const group = btnEl.closest('.exam-audio-speed-group');
+  if (group) {
+    group.querySelectorAll('.exam-audio-speed-btn').forEach(b => b.classList.remove('active'));
+    btnEl.classList.add('active');
+  }
+}
+
+// ------------------------------------------------------------
+// Phím Space = play/pause cho audio đang gắn ở màn Đáp án (không phát mới,
+// không áp dụng cho màn Câu hỏi/Vocab vì 2 nơi đó không set
+// playingReviewAudioId — biến này CHỈ được set trong
+// toggleReviewQuestionAudio(), tức chỉ khi đang ở màn Đáp án).
+// Đăng ký 1 lần, global, nhưng tự guard bên trong để không nuốt Space của
+// input/button khác trên trang (gõ chữ, nút "Quay lại danh sách", tab lọc
+// Đúng/Sai...).
+// ------------------------------------------------------------
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space') return;
+
+  const active = document.activeElement;
+  const tag = active?.tagName;
+
+  // Đang gõ trong ô nhập liệu -> không phải lúc nào Space cũng nên bị chặn.
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  // Đang focus đúng nút audio của mình (nút play hoặc nút tốc độ) -> để
+  // trình duyệt tự xử lý Space=click như bình thường (onclick có sẵn đã
+  // làm đúng việc cần làm), tránh xử lý trùng 2 lần.
+  if (tag === 'BUTTON' && (active.classList.contains('exam-audio-btn') || active.classList.contains('exam-audio-speed-btn'))) {
+    return;
+  }
+
+  // Đang focus 1 button/link KHÁC (nút "Quay lại danh sách", tab lọc...) ->
+  // không nuốt Space của chúng, để hành vi mặc định (click) chạy bình thường.
+  if (tag === 'BUTTON' || tag === 'A') return;
+
+  // Còn lại -> coi Space là phím tắt toggle play/pause cho audio đang gắn
+  // ở màn Đáp án, nếu có audio nào đang thực sự gắn.
+  if (!state.examState.playingReviewAudioId || !state.currentAudio) return;
+
+  e.preventDefault(); // chặn hành vi cuộn trang mặc định của phím Space
+  const id = state.examState.playingReviewAudioId;
+  if (state.currentAudio.paused) {
+    state.currentAudio.play().catch(err => console.log(err));
+    setReviewAudioIcon(id, true);
+  } else {
+    state.currentAudio.pause();
+    setReviewAudioIcon(id, false);
+  }
+});
+
+// Reset icon về play + thanh tiến độ về 0 + bỏ highlight nút tốc độ cho 1
+// nút cụ thể (dùng khi dừng, phát xong, lỗi, hoặc chuyển sang phát nút khác).
+function resetReviewAudioUI(examQuestionId) {
+  if (!examQuestionId) return;
+  setReviewAudioIcon(examQuestionId, false);
+  const bar = document.getElementById(`review-audio-progress-${examQuestionId}`);
+  if (bar) bar.value = 0;
+  const speedGroup = document.getElementById(`review-audio-speed-${examQuestionId}`);
+  if (speedGroup) speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => b.classList.remove('active'));
+}
+
 // ============================================================
 // TIMER THEO SECTION — MODEL "PHẢI HOÀN THÀNH MỚI ĐƯỢC CHUYỂN"
 // Học viên tự chọn THỨ TỰ làm các section qua màn tổng quan, nhưng một khi
@@ -1545,6 +1780,10 @@ async function completeCurrentSection() {
 
   if (!confirm(confirmMsg)) return;
 
+  // Dừng audio đang phát của section vừa hoàn thành trước khi rời đi
+  // (về màn tổng quan hoặc sang section khác).
+  stopCurrentAudio();
+
   clearSectionTimer();
 
   const entry = getOrCreateTimingEntry(current.sectionId);
@@ -1563,6 +1802,10 @@ async function completeCurrentSection() {
 // rồi quay về màn tổng quan để chọn section khác — hoặc tự nộp bài nếu
 // không còn section nào khác để làm.
 function handleSectionTimeout(sectionId) {
+  // Hết giờ cũng là 1 điểm chuyển section (tự động) — dừng audio đang
+  // phát của section vừa hết giờ trước khi khóa/chuyển màn.
+  stopCurrentAudio();
+
   state.examState.lockedSections[sectionId] = true;
   state.examState.timerActiveSectionId = null;
 
@@ -1598,6 +1841,9 @@ function goToNextIncompleteSectionOrSubmit() {
 // tiên của section đó (hoặc câu đầu tiên CHƯA trả lời nếu đang làm dở).
 // ------------------------------------------------------------
 function enterSection(sectionId) {
+  // Dừng audio còn sót lại (nếu có) trước khi vào section mới.
+  stopCurrentAudio();
+
   const section = state.examState.sectionsById[sectionId];
   if (!section) return;
 
@@ -1713,7 +1959,7 @@ function renderSectionOverview() {
       ${cardsHtml}
     </div>
 
-    <button class="btn btn-primary" style="margin-top:20px;" onclick="submitExamAttempt()">
+    <button class="btn btn-primary exam-submit-trigger-btn" style="margin-top:20px;" onclick="submitExamAttempt()">
       Nộp bài
     </button>
     ${allDone ? '<div class="exam-all-done-note">✓ Bạn đã hoàn thành tất cả các phần. Hãy bấm "Nộp bài" để kết thúc.</div>' : ''}
@@ -1728,6 +1974,11 @@ function renderSectionOverview() {
 async function submitExamAttempt(opts) {
   opts = opts || {};
   const skipConfirm = !!opts.skipConfirm;
+
+  // Chặn gọi lại khi đang xử lý dở — vừa để tránh spam-click nút "Nộp
+  // bài" tạo nhiều lần chấm điểm/upsert chồng lấn, vừa đề phòng trường
+  // hợp hiếm auto-submit (hết giờ) trùng thời điểm học viên tự bấm tay.
+  if (state.examState.isSubmitting) return;
 
   const attempt = state.examState.currentAttempt;
   if (!attempt) {
@@ -1752,13 +2003,24 @@ async function submitExamAttempt(opts) {
     if (!confirm(confirmMsg)) return;
   }
 
+  // Dừng audio đang phát trước khi nộp bài — áp dụng cho cả nộp thủ công
+  // (nút "Nộp bài") lẫn tự động (hết giờ section cuối, skipConfirm=true),
+  // vì cả 2 nhánh đều đi qua điểm này sau khi confirm (hoặc bỏ qua confirm).
+  stopCurrentAudio();
+
+  state.examState.isSubmitting = true;
+  setExamSubmitButtonsLoading(true);
   clearSectionTimer();
 
   try {
-    // 1. Lấy toàn bộ attempt_answers đã lưu của attempt này
+    // 1. Lấy toàn bộ attempt_answers đã lưu của attempt này. Lấy thêm
+    // answered_at để giữ nguyên giá trị cũ khi upsert ở bước 2 (nếu bỏ
+    // sót cột NOT NULL này, Postgres sẽ báo lỗi ngay cả ở nhánh UPDATE
+    // của ON CONFLICT, vì candidate row vẫn phải hợp lệ trước khi so
+    // conflict).
     const { data: savedAnswers, error: answersError } = await supabaseClient
       .from('attempt_answers')
-      .select('id, question_id, selected_answer')
+      .select('id, question_id, selected_answer, answered_at')
       .eq('attempt_id', attempt.id);
 
     if (answersError) throw answersError;
@@ -1776,24 +2038,37 @@ async function submitExamAttempt(opts) {
 
     // 2. Chấm từng attempt_answers: so chuỗi trực tiếp — multiple_choice và
     // fill_blank dùng chung 1 rule (exact match), đúng như đã chốt trước đó.
+    // Trước đây update từng row 1 (loop + await tuần tự) -> N round-trip
+    // network, đề ~20-30 câu mất ~5s. Giờ gộp thành 1 lệnh upsert() duy
+    // nhất với mảng payload đầy đủ cột (khớp đúng unique constraint
+    // attempt_id+question_id mà upsertAttemptAnswer() lúc làm bài đã dùng)
+    // -> chỉ còn 1 round-trip network cho toàn bộ bước chấm điểm.
     const gradedByBankId = {}; // { question_bank_id: true/false } — dùng để tính điểm ở bước 3
-    for (const ans of (savedAnswers || [])) {
+    const answerUpdatePayload = [];
+
+    (savedAnswers || []).forEach(ans => {
       const info = questionInfoByBankId[ans.question_id];
-      if (!info) continue; // câu không còn thuộc đề (phòng hờ)
+      if (!info) return; // câu không còn thuộc đề (phòng hờ)
 
       const isCorrect = ans.selected_answer != null && ans.selected_answer === info.correctAnswer;
       gradedByBankId[ans.question_id] = isCorrect;
 
-      // Update từng row — Supabase không hỗ trợ update nhiều giá trị is_correct
-      // khác nhau trong 1 câu lệnh duy nhất nên phải loop, chấp nhận được ở
-      // quy mô đề thi hiện tại (vài chục câu).
-      const { error: updateError } = await supabaseClient
-        .from('attempt_answers')
-        .update({ is_correct: isCorrect })
-        .eq('id', ans.id);
+      answerUpdatePayload.push({
+        attempt_id: attempt.id,
+        question_id: ans.question_id,
+        selected_answer: ans.selected_answer,
+        answered_at: ans.answered_at,
+        is_correct: isCorrect
+      });
+    });
 
-      if (updateError) {
-        console.error('Lỗi cập nhật is_correct cho câu trả lời:', ans.id, updateError);
+    if (answerUpdatePayload.length > 0) {
+      const { error: bulkUpdateError } = await supabaseClient
+        .from('attempt_answers')
+        .upsert(answerUpdatePayload, { onConflict: 'attempt_id,question_id' });
+
+      if (bulkUpdateError) {
+        console.error('Lỗi cập nhật is_correct hàng loạt:', bulkUpdateError);
       }
     }
 
@@ -1951,7 +2226,7 @@ async function submitExamAttempt(opts) {
         id, exam_id, attempt_number, status,
         total_score, total_possible, section_scores,
         started_at, submitted_at, next_retry_date, retry_note,
-        exams ( title, pass_threshold_pct )
+        exams ( title, exam_type, pass_threshold_pct )
       `)
       .single();
 
@@ -1971,12 +2246,42 @@ async function submitExamAttempt(opts) {
     });
     const questionsReview = buildQuestionsReview(state.examState.flatQuestions, answersByBankId);
 
+    // 6b. Tra sẵn skill code (nếu đề dạng 'skill') để hiển thị "Dạng bài" ở
+    // màn kết quả — tái dùng đúng cache/hàm đã có cho dropdown "Dạng bài"
+    // ở danh sách đề (ensureSkillCodeMapForExamIds), không query riêng.
+    await ensureSkillCodeMapForExamIds([updatedAttempt.exam_id]);
+
     // 7. Hiển thị màn kết quả đầy đủ (điểm tổng + chi tiết từng câu)
     renderExamResultScreen(updatedAttempt, questionsReview);
   } catch (err) {
     console.error('Lỗi khi nộp bài:', err);
     alert('Đã có lỗi xảy ra khi nộp bài, vui lòng thử lại. Chi tiết: ' + (err.message || err));
+  } finally {
+    // Luôn chạy dù thành công hay lỗi. Nếu thành công, renderExamResultScreen()
+    // đã thay toàn bộ nội dung #exam-taking-zone nên querySelectorAll dưới
+    // đây không tìm thấy nút nào nữa (không lỗi, chỉ đơn giản no-op) — chỉ
+    // thực sự có tác dụng khôi phục nút khi nộp bài thất bại, để học viên
+    // bấm "Nộp bài" lại được.
+    state.examState.isSubmitting = false;
+    setExamSubmitButtonsLoading(false);
   }
+}
+
+// Bật/tắt trạng thái "Đang nộp bài..." trên mọi nút kích hoạt nộp bài
+// (nút chính + link phụ "nộp toàn bộ bài thi ngay") — vừa disable để
+// chặn spam click, vừa đổi label để học viên biết hệ thống đang xử lý,
+// không tưởng bị đứng máy.
+function setExamSubmitButtonsLoading(isLoading) {
+  document.querySelectorAll('.exam-submit-trigger-btn').forEach(btn => {
+    if (isLoading) {
+      btn.dataset.originalLabel = btn.dataset.originalLabel || btn.textContent.trim();
+      btn.disabled = true;
+      btn.textContent = 'Đang nộp bài...';
+    } else {
+      btn.disabled = false;
+      if (btn.dataset.originalLabel) btn.textContent = btn.dataset.originalLabel;
+    }
+  });
 }
 
 
@@ -2157,7 +2462,7 @@ async function viewExamAttemptResult(attemptId) {
         id, exam_id, attempt_number, status,
         total_score, total_possible, section_scores,
         started_at, submitted_at, next_retry_date, retry_note,
-        exams ( title, pass_threshold_pct )
+        exams ( title, exam_type, pass_threshold_pct )
       `)
       .eq('id', attemptId)
       .single();
@@ -2179,6 +2484,22 @@ async function viewExamAttemptResult(attemptId) {
     }
     const flatQuestions = flattenExamStructure(structure);
 
+    // startExamAttempt() có set sectionsById/passagesMap khi làm bài, nhưng
+    // luồng "Xem lại" (viewExamAttemptResult) này gọi loadExamStructure()
+    // độc lập nên cần tự load lại — thiếu sẽ khiến renderResultPassageBox()
+    // không tra được passage (passagesMap rỗng/cũ) lẫn không tra được
+    // skills.code (sectionsById rỗng/cũ) để quyết định ẩn tiêu đề passage.
+    const passageIds = [...new Set(
+      flatQuestions
+        .map(q => q.question_bank && q.question_bank.passage_id)
+        .filter(Boolean)
+    )];
+    state.examState.passagesMap = await loadPassagesByIds(passageIds);
+
+    const sectionsById = {};
+    (structure || []).forEach(section => { sectionsById[section.id] = section; });
+    state.examState.sectionsById = sectionsById;
+
     const { data: savedAnswers, error: answersError } = await supabaseClient
       .from('attempt_answers')
       .select('question_id, selected_answer, is_correct')
@@ -2199,6 +2520,10 @@ async function viewExamAttemptResult(attemptId) {
     });
 
     const questionsReview = buildQuestionsReview(flatQuestions, answersByBankId);
+
+    // Tra sẵn skill code (nếu đề dạng 'skill') để hiển thị "Dạng bài" ở
+    // màn kết quả — tái dùng đúng cache/hàm đã có cho dropdown "Dạng bài".
+    await ensureSkillCodeMapForExamIds([attempt.exam_id]);
 
     renderExamResultScreen(attempt, questionsReview);
   } catch (err) {
@@ -2222,6 +2547,9 @@ function buildQuestionsReview(flatQuestions, answersByBankId) {
       examQuestionId: q.id,
       sectionId: q.sectionId,
       sectionTitle: q.sectionTitle,
+      subsectionId: q.subsectionId,
+      instruction_text: q.instruction_text,
+      subsectionAudioUrl: q.subsectionAudioUrl,
       // Đánh số TUẦN TỰ TOÀN ĐỀ (không reset theo từng section) — khớp
       // đúng với số hiện trên lưới tổng quan (renderResultQuestionsGrid
       // cũng dùng chính index toàn mảng này, i + 1).
@@ -2232,6 +2560,7 @@ function buildQuestionsReview(flatQuestions, answersByBankId) {
       correct_answer: qb.correct_answer,
       explanation: qb.explanation,
       audio_url: qb.audio_url,
+      passage_id: qb.passage_id || null,
       selected_answer: answer.selected_answer,
       is_correct: !!answer.is_correct
     };
@@ -2267,10 +2596,33 @@ function scrollToReviewQuestion(examQuestionId) {
 function renderResultQuestionDetail(q) {
   let answerHtml = '';
 
+  // Nút nghe lại audio câu hỏi ở màn Đáp án — CHỈ ở màn này mới có icon
+  // play/pause đổi theo trạng thái đang phát (màn làm bài không cần, giữ
+  // nguyên icon play tĩnh như cũ). Tái dùng state.currentAudio/
+  // stopCurrentAudio() có sẵn, không tạo audio element riêng.
+  const audioBtnHtml = q.audio_url ? `
+    <div class="exam-audio-controls">
+      <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${q.examQuestionId}', '${q.audio_url}')">
+        <i class="ti ti-player-play" id="review-audio-icon-${q.examQuestionId}"></i> Nghe lại audio
+      </button>
+      <input type="range" class="exam-audio-progress" id="review-audio-progress-${q.examQuestionId}"
+        min="0" max="100" step="0.1" value="0"
+        oninput="seekReviewAudio('${q.examQuestionId}', this.value)" />
+      <div class="exam-audio-speed-group" id="review-audio-speed-${q.examQuestionId}">
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.5, this)">0.5x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.75, this)">0.75x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1, this)">1x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1.5, this)">1.5x</button>
+      </div>
+    </div>
+  ` : '';
+
   const normalizedType = (q.question_type || '').trim().toLowerCase();
 
   if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
-    const optionsHtml = q.choices.map(choiceValue => {
+    const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const optionsHtml = q.choices.map((choiceValue, i) => {
+      const label = labels[i] || (i + 1);
       const isSelected = q.selected_answer === choiceValue;
       const isCorrectChoice = q.correct_answer === choiceValue;
 
@@ -2289,6 +2641,7 @@ function renderResultQuestionDetail(q) {
 
       return `
         <div class="exam-choice-btn exam-review-choice ${cls}">
+          <span class="exam-choice-label">${label}</span>
           <span class="exam-choice-content">${choiceValue}</span>
           ${badge}
         </div>
@@ -2324,6 +2677,7 @@ function renderResultQuestionDetail(q) {
         </span>
       </div>
       <div class="exam-question-content">${q.question_text || ''}</div>
+      ${audioBtnHtml}
       ${answerHtml}
       ${feedbackHtml}
     </div>
@@ -2333,12 +2687,128 @@ function renderResultQuestionDetail(q) {
 function renderResultQuestionsReview(questionsReview) {
   if (!questionsReview || questionsReview.length === 0) return '';
 
-  const detailsHtml = questionsReview.map(q => renderResultQuestionDetail(q)).join('');
+  // Gộp theo subsectionId liền kề — chỉ render 1 khối "Dạng bài" (tiêu đề
+  // section + instruction_text, vd 問題1：...) ngay trước nhóm câu đầu tiên
+  // của subsection đó. Render TRƯỚC passage box, đúng thứ tự như màn làm
+  // bài (renderExamTaking: instruction box rồi mới tới passage box).
+  //
+  // Gộp theo passage_id liền kề — chỉ render 1 passage box (kèm 1 nút audio
+  // chung) ngay trước nhóm câu đầu tiên thuộc passage đó, giống đúng quy
+  // tắc "chỉ 1 nút audio chung, không lặp" đã áp dụng ở màn làm bài.
+  // Cả 2 đều dùng "liền kề" (so với id ngay trước) chứ không group toàn cục,
+  // vì flatQuestions vốn đã được xếp theo đúng thứ tự sections/subsections/
+  // questions, nên các câu cùng subsection/passage luôn nằm cạnh nhau.
+  let lastSubsectionId = null;
+  let lastPassageId = null;
+  const detailsHtml = questionsReview.map(q => {
+    let block = '';
+    if (q.subsectionId && q.subsectionId !== lastSubsectionId) {
+      block += renderResultInstructionBox(q);
+    }
+    lastSubsectionId = q.subsectionId || null;
+
+    if (q.passage_id && q.passage_id !== lastPassageId) {
+      block += renderResultPassageBox(q.passage_id, q.sectionId);
+    }
+    lastPassageId = q.passage_id || null;
+
+    block += renderResultQuestionDetail(q);
+    return block;
+  }).join('');
 
   return `
     <div class="exam-review-section-title">Chi tiết bài làm</div>
     <div class="exam-review-questions-list">
       ${detailsHtml}
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------
+// Khối "Dạng bài" ở màn Đáp án — tiêu đề section + instruction_text của
+// subsection (vd "問題1：（　　）の中に正しいものを選びながら読みなさい。"),
+// tái dùng đúng class exam-instruction-box/-label/-text đã dùng ở màn làm
+// bài (renderExamTaking) để đồng bộ giao diện, không tạo style mới.
+// ------------------------------------------------------------
+function renderResultInstructionBox(q) {
+  if (!q.instruction_text && !q.sectionTitle) return '';
+
+  // Audio dùng chung cho cả dạng bài (q.subsectionAudioUrl) — dùng
+  // toggleReviewQuestionAudio()/seekReviewAudio()/setReviewAudioSpeed() y
+  // hệt audio từng câu/passage ở màn này (có play-pause + progress bar +
+  // tốc độ), không dùng playExamAudio() 1 chiều như màn làm bài, vì màn
+  // Đáp án vốn đã dùng bộ điều khiển "nghe lại" này cho mọi audio khác.
+  // id riêng `subsection-${q.subsectionId}` để không trùng id toggle của
+  // audio từng câu (examQuestionId) hay của passage (`passage-${id}`).
+  const toggleId = `subsection-${q.subsectionId}`;
+  const audioHtml = q.subsectionAudioUrl ? `
+    <div class="exam-audio-controls">
+      <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${toggleId}', '${q.subsectionAudioUrl}')">
+        <i class="ti ti-player-play" id="review-audio-icon-${toggleId}"></i> Nghe audio
+      </button>
+      <input type="range" class="exam-audio-progress" id="review-audio-progress-${toggleId}"
+        min="0" max="100" step="0.1" value="0"
+        oninput="seekReviewAudio('${toggleId}', this.value)" />
+      <div class="exam-audio-speed-group" id="review-audio-speed-${toggleId}">
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 0.5, this)">0.5x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 0.75, this)">0.75x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 1, this)">1x</button>
+        <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 1.5, this)">1.5x</button>
+      </div>
+    </div>
+  ` : '';
+
+  return `
+    <div class="exam-instruction-box exam-review-instruction-box">
+      <div class="exam-instruction-label">${q.sectionTitle || ''}</div>
+      <div class="exam-instruction-text">${q.instruction_text || ''}</div>
+      ${audioHtml}
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------
+// Passage box dùng chung cho 1 nhóm câu ở màn Đáp án — lấy dữ liệu từ
+// state.examState.passagesMap (đã được load sẵn ở cả 2 luồng gọi tới
+// renderResultQuestionsReview: submitExamAttempt và viewExamAttemptResult).
+// Nút audio dùng chung toggleReviewQuestionAudio()/setReviewAudioIcon(),
+// prefix id bằng "passage-" để không đụng examQuestionId của câu hỏi.
+// ------------------------------------------------------------
+function renderResultPassageBox(passageId, sectionId) {
+  const passage = state.examState.passagesMap[passageId];
+  if (!passage) return '';
+
+  const toggleId = `passage-${passageId}`;
+
+  // Ẩn tiêu đề passage ở skill Đọc hiểu (reading) — đồng bộ đúng quy tắc
+  // đã áp dụng ở màn làm bài (renderExamTaking), tra skill qua sectionsById
+  // (đã có sẵn skills.code nhờ join thêm ở loadExamStructure()).
+  const section = state.examState.sectionsById[sectionId];
+  // isReadingSection: tên biến giữ nguyên từ lúc chỉ áp dụng cho Đọc hiểu,
+  // nay đã mở rộng ẩn title cho cả Ngữ pháp (grammar).
+  const isReadingSection = section?.skills?.code === 'reading' || section?.skills?.code === 'grammar';
+  const showPassageTitle = passage.title && !isReadingSection;
+
+  return `
+    <div class="exam-passage-box exam-review-passage-box">
+      ${showPassageTitle ? `<div class="exam-passage-title">${passage.title}</div>` : ''}
+      ${passage.audio_url ? `
+        <div class="exam-audio-controls">
+          <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${toggleId}', '${passage.audio_url}')">
+            <i class="ti ti-player-play" id="review-audio-icon-${toggleId}"></i> Nghe lại đoạn hội thoại
+          </button>
+          <input type="range" class="exam-audio-progress" id="review-audio-progress-${toggleId}"
+            min="0" max="100" step="0.1" value="0"
+            oninput="seekReviewAudio('${toggleId}', this.value)" />
+          <div class="exam-audio-speed-group" id="review-audio-speed-${toggleId}">
+            <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 0.5, this)">0.5x</button>
+            <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 0.75, this)">0.75x</button>
+            <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 1, this)">1x</button>
+            <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${toggleId}', 1.5, this)">1.5x</button>
+          </div>
+        </div>
+      ` : ''}
+      ${passage.content ? `<div class="exam-passage-content">${passage.content}</div>` : ''}
     </div>
   `;
 }
@@ -2398,12 +2868,25 @@ function renderExamResultScreen(attempt, questionsReview) {
   const statusLabel = statusLabelMap[attempt.status] || attempt.status;
   const statusClass = statusClassMap[attempt.status] || 'exam-status-submitted';
 
+  // "Dạng bài" — tái dùng đúng logic label ở renderExamCard() (danh sách
+  // đề): 'full' -> Đề tổng hợp, còn lại -> Đề theo kỹ năng + tên skill (lấy
+  // từ examSkillMap đã tra ở nơi gọi hàm này, map qua SKILL_CODE_LABELS).
+  let examTypeLabel = null;
+  if (exam.exam_type) {
+    const skillCode = state.examState.examSkillMap[attempt.exam_id];
+    const skillLabel = skillCode ? (SKILL_CODE_LABELS[skillCode] || SKILL_CODE_LABELS[skillCode.toLowerCase()] || skillCode) : null;
+    examTypeLabel = exam.exam_type === 'full'
+      ? 'Đề tổng hợp'
+      : `Đề theo kỹ năng${skillLabel ? ' — ' + skillLabel : ''}`;
+  }
+
   let sidebarHtml = `
     <div class="exam-result-box">
       <div class="exam-result-status-row">
         <span class="exam-status-badge ${statusClass}">${statusLabel}</span>
         <span class="exam-result-attempt-number">Lần thi thứ ${attempt.attempt_number || 1}</span>
       </div>
+      ${examTypeLabel ? `<div class="exam-result-type">${examTypeLabel}</div>` : ''}
 
       <div class="exam-result-score-big">
         ${scoreText}
@@ -2494,3 +2977,95 @@ function renderExamResultScreen(attempt, questionsReview) {
 
   zone.innerHTML = html;
 }
+
+
+// ============================================================
+//  PHÓNG TO ẢNH ĐỀ THI (đoạn văn Đọc hiểu + ảnh trong câu hỏi)
+//  Tự gắn nút "🔍 Phóng to" cho mọi ảnh khớp selector bên dưới, kể cả ảnh
+//  được render động (renderExamTaking / renderResultPassageBox gán lại
+//  innerHTML nhiều lần) — dùng MutationObserver nên không cần sửa các hàm
+//  render. Không dùng localStorage/sessionStorage.
+// ============================================================
+const EXAM_ZOOM_SELECTOR = '.exam-passage-content img, .exam-question-content img';
+
+function closeImageLightbox() {
+  const el = document.getElementById('img-lightbox');
+  if (el) el.remove();
+  document.body.style.overflow = '';
+}
+
+function openImageLightbox(src, alt) {
+  closeImageLightbox();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'img-lightbox';
+  overlay.className = 'img-lightbox';
+  overlay.innerHTML = `
+    <button type="button" class="img-lightbox-close" aria-label="Đóng">✕</button>
+    <div class="img-lightbox-scroll"><img alt=""></div>
+  `;
+
+  const img = overlay.querySelector('img');
+  img.src = src;               // gán qua thuộc tính, không nội suy vào HTML
+  img.alt = alt || '';
+  img.addEventListener('click', (e) => {
+    e.stopPropagation();
+    img.classList.toggle('zoomed'); // vừa màn hình <-> kích thước gốc
+  });
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.closest('.img-lightbox-close')) closeImageLightbox();
+  });
+
+  document.body.appendChild(overlay);
+  document.body.style.overflow = 'hidden';
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeImageLightbox();
+});
+
+function enhanceZoomableImages() {
+  document.querySelectorAll(EXAM_ZOOM_SELECTOR).forEach(img => {
+    if (img.dataset.zoomReady) return;
+    img.dataset.zoomReady = '1';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'zoomable-img-wrap';
+    img.parentNode.insertBefore(wrap, img);
+    wrap.appendChild(img);
+
+    const open = () => openImageLightbox(img.currentSrc || img.src, img.alt);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'zoom-img-btn';
+    btn.textContent = '🔍 Phóng to';
+    btn.addEventListener('click', (e) => { e.stopPropagation(); open(); });
+    wrap.appendChild(btn);
+
+    img.addEventListener('click', open); // bấm thẳng vào ảnh cũng mở
+  });
+}
+
+(function initExamImageZoom() {
+  const start = () => {
+    let scheduled = false;
+    const observer = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        enhanceZoomableImages();
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    enhanceZoomableImages();
+  };
+  // exam.js có thể được nạp trước hoặc sau khi DOM sẵn sàng
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
