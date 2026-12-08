@@ -16,8 +16,26 @@ const QUESTION_TYPE_LABELS = {
 const QUESTION_PAGE_SIZE = 50;
 const PASSAGE_PAGE_SIZE = 50;
 
+// Select đầy đủ cho 1 câu hỏi — đủ field đổ vào form Sửa/Nhân bản
+// (choices, correct_answer, audio_url, difficulty, passage_id...).
+const QUESTION_FULL_SELECT = 'id,skill_id,question_type,question_text,choices,correct_answer,'
+  + 'audio_url,explanation,difficulty,passage_id,created_at,skills(name)';
+
+// Select cột nhẹ cho bảng danh sách (explanation chỉ để hiện dấu ✓ "có feedback").
+// Dùng cho bảng danh sách, chỉ mục tìm kiếm không dùng (chỉ lấy 3 cột riêng).
+const QUESTION_LIST_SELECT = 'id,skill_id,question_type,question_text,explanation,created_at,skills(name)';
+
 const questionsAdminState = {
-  currentRows: [],   // danh sách câu hỏi đang hiển thị (theo filter kỹ năng hiện tại)
+  // currentRows chỉ là các dòng của TRANG hiện tại (tối đa QUESTION_PAGE_SIZE
+  // = 50, cột nhẹ). Toàn bộ tập kết quả KHÔNG nằm ở đây: không lọc đề -> nằm
+  // ở server (phân trang Range); lọc đề -> nằm ở clientRows.
+  currentRows: [],   // các dòng của trang đang hiển thị (≤ 50)
+  totalCount: 0,      // tổng số câu khớp bộ lọc (dùng khi phân trang ở server)
+  clientRows: null,   // toàn bộ tập kết quả khi lọc theo đề thi (null = không lọc đề)
+  searchIndexPromise: null, // đang dựng chỉ mục (tránh dựng trùng)
+  searchIndex: null,  // chỉ mục tìm kiếm {id, skillId, plain} dựng khi người dùng gõ tìm
+  selectedSkillById: new Map(), // id câu đã tick -> { skillId, skillName }
+  loadSeq: 0,         // số thứ tự lần tải, bỏ qua phản hồi cũ
   currentPage: 1,     // trang hiện tại của bảng câu hỏi (50 items/trang)
   selectedIds: new Set(), // id các câu hỏi đang được tick chọn (bulk actions)
   skills: [],         // cache danh sách skills, tránh gọi lại Supabase nhiều lần
@@ -69,6 +87,15 @@ function stripHtml(html) {
   const tmp = document.createElement('div');
   tmp.innerHTML = String(html || '');
   return tmp.textContent || tmp.innerText || '';
+}
+
+// Bản bỏ thẻ "inert" dùng cho tìm kiếm: DOMParser tạo document riêng, không
+// gắn vào trang nên trình duyệt KHÔNG tải <img>/chạy script như innerHTML của
+// div thật. Chỉ lấy textContent -> không bao giờ khớp nhầm tên thẻ (u, b, div),
+// và cụm vắt qua thẻ như <u>勉</u>強 vẫn thành "勉強".
+function stripHtmlInert(html) {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  return doc.body ? (doc.body.textContent || '') : '';
 }
 
 // Rút gọn question_text để hiện trong bảng nhưng GIỮ LẠI định dạng Đậm/Gạch
@@ -251,33 +278,34 @@ function toggleQuestionPassageField() {
 //  DANH SÁCH CÂU HỎI
 // ============================================================
 
-// Lọc theo kỹ năng + đề thi thực hiện phía server (giống pattern filter
-// Unit/Part của vocab); tìm theo nội dung thực hiện phía client (không gọi
-// lại API mỗi lần gõ phím) — đúng yêu cầu "search-side client".
+// Lọc kỹ năng thực hiện ở server; phân trang thật ở server (Range + count=exact)
+// khi không lọc đề thi. Tìm từ khóa dùng chỉ mục 3 cột (ensureQuestionSearchIndex).
 // `matchedIds` = danh sách id câu hỏi đã lọc sẵn theo Đề thi (null = không
-// lọc theo đề thi) — được tính trước ở loadQuestionAdminList() vì việc lọc
-// theo đề thi cần đi xuyên qua exam_sections/exam_subsections/exam_questions,
-// không nhét gọn vào 1 URL PostgREST đơn giản như filter kỹ năng được.
+// lọc theo đề thi) — tính trước ở loadQuestionAdminList() vì việc lọc theo đề
+// cần đi xuyên exam_sections/exam_subsections/exam_questions.
 // LƯU Ý: excludeIds ("Chưa gắn vào đề nào") KHÔNG nhét vào URL (not.in.(...))
-// nữa — trung tâm đã tạo đủ nhiều câu hỏi/đề khiến danh sách ID cần loại
-// trừ quá dài, vượt giới hạn độ dài URL -> PostgREST/hạ tầng trả 400. Việc
-// loại trừ này chuyển sang lọc phía client trong loadQuestionAdminList(),
-// đúng pattern search-box đang lọc trên currentRows sẵn có.
-function buildQuestionListUrl(matchedIds) {
+// vì danh sách quá dài làm URL vượt giới hạn (PostgREST/hạ tầng trả 400); việc
+// loại trừ được lọc phía client trong loadQuestionAdminList().
+// Chuỗi tham số lọc dùng chung (kỹ năng + danh sách id theo đề thi). Trả về
+// rỗng hoặc bắt đầu bằng '&'. Tách riêng để sau này chỉ cần thêm tham số
+// lọc mới (vd level) ở 1 chỗ.
+function buildQuestionFilterParams(matchedIds) {
   const skillFilter = document.getElementById('filter-question-skill')?.value || '';
+  let params = '';
+  if (skillFilter) params += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
+  if (Array.isArray(matchedIds)) params += `&id=in.(${matchedIds.join(',')})`;
+  return params;
+}
+
+// select mặc định là bản đầy đủ; bảng danh sách truyền QUESTION_LIST_SELECT.
+// Thêm tie-break id.asc để thứ tự ổn định khi nhiều dòng trùng created_at.
+function buildQuestionListUrl(matchedIds, { select = QUESTION_FULL_SELECT } = {}) {
   const sortDir = document.getElementById('sort-question-created')?.value === 'asc' ? 'asc' : 'desc';
 
-  // Lấy đủ field cần cho form Sửa/Nhân bản (choices, correct_answer, audio_url,
-  // difficulty) — không chỉ mấy cột hiển thị ở bảng như trước, để click vào
-  // dòng là có đủ dữ liệu đổ vào form ngay, không phải gọi thêm 1 API riêng.
-  let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
-    + `?select=id,skill_id,question_type,question_text,choices,correct_answer,`
-    + `audio_url,explanation,difficulty,passage_id,created_at,skills(name)`
-    + `&order=created_at.${sortDir}`;
-
-  if (skillFilter) url += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
-  if (Array.isArray(matchedIds)) url += `&id=in.(${matchedIds.join(',')})`;
-  return url;
+  return `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
+    + `?select=${select}`
+    + `&order=created_at.${sortDir},id.asc`
+    + buildQuestionFilterParams(matchedIds);
 }
 
 // Lọc theo Đề thi: question_bank không có exam_id trực tiếp (chỉ liên kết
@@ -353,7 +381,13 @@ async function fetchAllAssignedQuestionIds() {
   return Array.from(new Set(rows.map(r => r.question_id)));
 }
 
-async function loadQuestionAdminList() {
+// Tải lại danh sách: không lọc đề -> chỉ nạp 1 trang (50 dòng) từ server;
+// có lọc đề -> tải tập kết quả (cột nhẹ) vào clientRows rồi phân trang client.
+// Không xóa tick (việc bỏ chọn do clearQuestionSelection() ở listener bộ lọc).
+// keepPage: giữ trang hiện tại (dùng sau khi xóa); refreshQuestionPage() tự
+// lùi về trang cuối hợp lệ nếu trang đó không còn dữ liệu.
+// keepIndex: giữ chỉ mục tìm kiếm (đổi bộ lọc kỹ năng/đề thi không đổi dữ liệu).
+async function loadQuestionAdminList({ keepPage = false, keepIndex = false } = {}) {
   const tbody = document.getElementById('question-table-body');
   if (tbody) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">Đang tải dữ liệu...</div></td></tr>`;
@@ -364,21 +398,33 @@ async function loadQuestionAdminList() {
     let matchedIds = null;
     let excludeIds = null;
 
+    if (!keepPage) questionsAdminState.currentPage = 1;
+    if (!keepIndex) { // dữ liệu/thứ tự có thể đã đổi -> dựng lại chỉ mục khi cần
+      questionsAdminState.searchIndex = null;
+      questionsAdminState.searchIndexPromise = null;
+    }
+
+    if (!examFilter) {
+      // Không lọc đề -> phân trang thật ở server, không tải cả bảng.
+      questionsAdminState.clientRows = null;
+      await refreshQuestionPage();
+      return;
+    }
+
+    // ── Có lọc đề thi: giữ luồng cũ (tải toàn bộ tập kết quả, cột nhẹ),
+    // lưu vào clientRows; refreshQuestionPage() sẽ slice theo trang.
     if (examFilter === '__unassigned__') {
       excludeIds = await fetchAllAssignedQuestionIds();
-    } else if (examFilter) {
+    } else {
       matchedIds = await fetchQuestionIdsForExam(examFilter);
       if (matchedIds.length === 0) {
-        // Đề thi chưa có câu hỏi nào -> khỏi cần gọi question_bank nữa
-        questionsAdminState.currentRows = [];
-        questionsAdminState.currentPage = 1;
-        questionsAdminState.selectedIds.clear();
-        renderQuestionAdminTable();
+        questionsAdminState.clientRows = [];
+        await refreshQuestionPage();
         return;
       }
     }
 
-    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds));
+    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds, { select: QUESTION_LIST_SELECT }));
 
     // Lọc "Chưa gắn vào đề nào" ở đây (phía client) thay vì nhét excludeIds
     // vào URL — xem comment ở buildQuestionListUrl() lý do đổi.
@@ -387,10 +433,8 @@ async function loadQuestionAdminList() {
       rows = rows.filter(r => !excludeSet.has(String(r.id)));
     }
 
-    questionsAdminState.currentRows = rows;
-    questionsAdminState.currentPage = 1; // reset về trang 1 mỗi khi tải lại (đổi filter/sort...)
-    questionsAdminState.selectedIds.clear(); // dữ liệu mới -> bỏ chọn cũ cho an toàn
-    renderQuestionAdminTable();
+    questionsAdminState.clientRows = rows;
+    await refreshQuestionPage();
   } catch (err) {
     console.error('Lỗi tải danh sách câu hỏi:', err);
     if (tbody) {
@@ -399,31 +443,146 @@ async function loadQuestionAdminList() {
   }
 }
 
-// Áp thêm tìm kiếm theo nội dung (client-side) lên questionsAdminState.currentRows
-// rồi render — gọi lại mỗi khi gõ ô search, KHÔNG gọi lại Supabase.
+// Chỉ mục tìm kiếm: CHỈ 3 cột (id, skill_id, question_text), tải 1 lần rồi
+// dùng lại cho mọi lần gõ. Bị làm mới (searchIndex = null) ở loadQuestionAdminList()
+// trừ khi keepIndex. Thứ tự mảng = thứ tự sắp xếp hiện tại (created_at, id).
+async function ensureQuestionSearchIndex() {
+  const state = questionsAdminState;
+  if (state.searchIndex) return state.searchIndex;
+  if (state.searchIndexPromise) return state.searchIndexPromise;
+
+  const sortDir = document.getElementById('sort-question-created')?.value === 'asc' ? 'asc' : 'desc';
+  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
+    + `?select=id,skill_id,question_text&order=created_at.${sortDir},id.asc`;
+
+  const p = fetchAllRowsPaged(url).then(rows => {
+    const index = rows.map(r => ({
+      id: String(r.id),
+      skillId: r.skill_id,
+      plain: stripHtmlInert(r.question_text).toLowerCase()
+    }));
+    // Nếu giữa chừng chỉ mục đã bị reset (đổi sort/dữ liệu) thì không ghi đè.
+    if (state.searchIndexPromise === p) {
+      state.searchIndex = index;
+      state.searchIndexPromise = null;
+    }
+    return index;
+  }).catch(err => {
+    if (state.searchIndexPromise === p) state.searchIndexPromise = null;
+    throw err;
+  });
+  state.searchIndexPromise = p;
+  return p;
+}
+
+// Nạp dữ liệu của TRANG hiện tại rồi vẽ bảng. loadSeq tăng mỗi lần gọi để
+// bỏ qua phản hồi của lần gọi cũ hơn (bấm Trang sau liên tục, đổi filter...).
+async function refreshQuestionPage() {
+  const state = questionsAdminState;
+  const seq = ++state.loadSeq;
+  const page = state.currentPage;
+  const from = (page - 1) * QUESTION_PAGE_SIZE;
+
+  const keyword = (document.getElementById('question-search-input')?.value || '').trim().toLowerCase();
+
+  try {
+    if (state.clientRows != null) {
+      // Nhánh lọc đề thi / "Chưa gắn vào đề nào": toàn bộ tập kết quả (cột
+      // nhẹ) đã nằm trong clientRows -> lọc từ khóa + slice, không gọi request.
+      let list = state.clientRows;
+      if (keyword) {
+        list = list.filter(r => {
+          if (r._plain === undefined) r._plain = stripHtmlInert(r.question_text).toLowerCase();
+          return r._plain.includes(keyword);
+        });
+      }
+      state.totalCount = list.length;
+      const lastPage = Math.max(1, Math.ceil(state.totalCount / QUESTION_PAGE_SIZE));
+      if (page > lastPage) state.currentPage = lastPage;
+      const start = (state.currentPage - 1) * QUESTION_PAGE_SIZE;
+      state.currentRows = list.slice(start, start + QUESTION_PAGE_SIZE);
+    } else if (!keyword) {
+      const headers = await sbAuthedHeaders({
+        'Range-Unit': 'items',
+        'Range': `${from}-${from + QUESTION_PAGE_SIZE - 1}`,
+        'Prefer': 'count=exact'
+      });
+      const res = await fetch(buildQuestionListUrl(null, { select: QUESTION_LIST_SELECT }), { headers });
+      if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+      if (seq !== state.loadSeq) return; // đã có lần gọi mới hơn
+
+      const total = Number((res.headers.get('Content-Range') || '').split('/')[1]);
+      state.totalCount = Number.isFinite(total) ? total : rows.length;
+      const lastPage = Math.max(1, Math.ceil(state.totalCount / QUESTION_PAGE_SIZE));
+      if (page > lastPage) { // vd: vừa xóa câu cuối của trang cuối
+        state.currentPage = lastPage;
+        return refreshQuestionPage();
+      }
+      state.currentRows = rows;
+    } else {
+      // Có từ khóa, không lọc đề: tìm trên chỉ mục 3 cột, rồi chỉ tải đúng
+      // 50 dòng của trang hiện tại theo id.
+      if (!state.searchIndex) {
+        const tbody = document.getElementById('question-table-body');
+        if (tbody) tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">Đang tải...</div></td></tr>`;
+      }
+      const index = await ensureQuestionSearchIndex();
+      if (seq !== state.loadSeq) return;
+
+      const skillFilter = document.getElementById('filter-question-skill')?.value || '';
+      const matched = index.filter(e =>
+        (!skillFilter || String(e.skillId) === String(skillFilter)) && e.plain.includes(keyword)
+      );
+      state.totalCount = matched.length;
+      const lastPage = Math.max(1, Math.ceil(state.totalCount / QUESTION_PAGE_SIZE));
+      if (page > lastPage) state.currentPage = lastPage;
+      const start = (state.currentPage - 1) * QUESTION_PAGE_SIZE;
+      const pageIds = matched.slice(start, start + QUESTION_PAGE_SIZE).map(e => e.id);
+
+      if (pageIds.length === 0) {
+        state.currentRows = [];
+      } else {
+        const res = await fetch(
+          `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?id=in.(${pageIds.join(',')})&select=${QUESTION_LIST_SELECT}`,
+          { headers: await sbAuthedHeaders() }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rows = await res.json();
+        if (seq !== state.loadSeq) return;
+        const order = new Map(pageIds.map((id, i) => [id, i]));
+        rows.sort((x, y) => order.get(String(x.id)) - order.get(String(y.id)));
+        state.currentRows = rows;
+      }
+    }
+    renderQuestionAdminTable();
+  } catch (err) {
+    if (seq !== state.loadSeq) return;
+    console.error('Lỗi tải trang câu hỏi:', err);
+    const tbody = document.getElementById('question-table-body');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">❌ Không tải được danh sách câu hỏi.</div></td></tr>`;
+    }
+  }
+}
+
+// Chỉ vẽ questionsAdminState.currentRows (các dòng của TRANG hiện tại).
 function renderQuestionAdminTable() {
   const tbody = document.getElementById('question-table-body');
   const pagEl = document.getElementById('question-pagination');
   if (!tbody) return;
 
-  const keyword = (document.getElementById('question-search-input')?.value || '').trim().toLowerCase();
-  const rows = questionsAdminState.currentRows;
-  const filtered = keyword
-    ? rows.filter(r => stripHtml(r.question_text).toLowerCase().includes(keyword))
-    : rows;
+  const pageRows = questionsAdminState.currentRows;
+  const totalCount = questionsAdminState.totalCount;
 
-  if (filtered.length === 0) {
+  if (pageRows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">Không có câu hỏi nào khớp bộ lọc.</div></td></tr>`;
     if (pagEl) pagEl.style.display = 'none';
     return;
   }
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / QUESTION_PAGE_SIZE));
-  if (questionsAdminState.currentPage > totalPages) questionsAdminState.currentPage = totalPages;
-  if (questionsAdminState.currentPage < 1) questionsAdminState.currentPage = 1;
-
+  const totalPages = Math.max(1, Math.ceil(totalCount / QUESTION_PAGE_SIZE));
   const startIdx = (questionsAdminState.currentPage - 1) * QUESTION_PAGE_SIZE;
-  const pageRows = filtered.slice(startIdx, startIdx + QUESTION_PAGE_SIZE);
 
   tbody.innerHTML = pageRows.map((r, idx) => {
     const skillName = r.skills?.name || '—';
@@ -465,17 +624,31 @@ function renderQuestionAdminTable() {
   syncQuestionSelectAllCheckbox();
   updateQuestionBulkBar();
 
-  renderQuestionPagination(filtered.length, totalPages);
+  renderQuestionPagination(totalCount, totalPages);
 }
 
 // ============================================================
 //  BULK ACTIONS (chọn nhiều dòng câu hỏi cùng lúc)
 // ============================================================
 
-function toggleQuestionRowSelect(id, checked) {
+// Tick/bỏ tick 1 câu: lưu id + kỹ năng (tra từ currentRows của trang hiện
+// tại) để giữ lựa chọn khi chuyển trang mà không cần tải lại dòng đó.
+function setQuestionSelected(id, checked) {
   const key = String(id);
-  if (checked) questionsAdminState.selectedIds.add(key);
-  else questionsAdminState.selectedIds.delete(key);
+  const state = questionsAdminState;
+  if (checked) {
+    const row = state.currentRows.find(r => String(r.id) === key);
+    if (!row) return;
+    state.selectedIds.add(key);
+    state.selectedSkillById.set(key, { skillId: row.skill_id, skillName: row.skills?.name || '' });
+  } else {
+    state.selectedIds.delete(key);
+    state.selectedSkillById.delete(key);
+  }
+}
+
+function toggleQuestionRowSelect(id, checked) {
+  setQuestionSelected(id, checked);
 
   syncQuestionSelectAllCheckbox();
   updateQuestionBulkBar();
@@ -487,9 +660,7 @@ function toggleQuestionRowSelect(id, checked) {
 function toggleQuestionSelectAll(checked) {
   document.querySelectorAll('#question-table-body .question-row-checkbox').forEach(cb => {
     cb.checked = checked;
-    const id = cb.getAttribute('data-id');
-    if (checked) questionsAdminState.selectedIds.add(String(id));
-    else questionsAdminState.selectedIds.delete(String(id));
+    setQuestionSelected(cb.getAttribute('data-id'), checked);
   });
   updateQuestionBulkBar();
 }
@@ -520,6 +691,7 @@ function updateQuestionBulkBar() {
 // bảng vì tốn 1 lượt gọi API không cần thiết — chỉ cần bỏ tick DOM.
 function clearQuestionSelection() {
   questionsAdminState.selectedIds.clear();
+  questionsAdminState.selectedSkillById.clear();
 
   document.querySelectorAll('#question-table-body .question-row-checkbox').forEach(cb => {
     cb.checked = false;
@@ -562,7 +734,7 @@ async function bulkDeleteSelectedQuestions() {
     if (!deleteRes.ok) throw new Error(`Lỗi xóa hàng loạt câu hỏi: ${deleteRes.status}`);
 
     clearQuestionSelection();
-    await loadQuestionAdminList();
+    await loadQuestionAdminList({ keepIndex: true });
   } catch (err) {
     console.error('Lỗi xóa hàng loạt câu hỏi:', err);
     alert('Có lỗi khi xóa các câu hỏi đã chọn. Vui lòng thử lại.');
@@ -595,7 +767,7 @@ async function bulkApplyDifficulty() {
 
     if (select) select.value = '';
     clearQuestionSelection();
-    await loadQuestionAdminList();
+    await loadQuestionAdminList({ keepIndex: true });
   } catch (err) {
     console.error('Lỗi đổi độ khó hàng loạt:', err);
     alert('Có lỗi khi đổi độ khó hàng loạt. Vui lòng thử lại.');
@@ -681,17 +853,16 @@ function openBulkExamModal() {
   const ids = Array.from(questionsAdminState.selectedIds);
   if (ids.length === 0) return;
 
-  // Gom câu đã chọn theo skill_id, dựa vào dữ liệu đã có sẵn ở currentRows
-  // (không cần gọi lại API để biết skill của từng câu).
+  // Gom câu đã chọn (kể cả ở các trang khác) theo skill_id, dựa vào
+  // selectedSkillById (không cần gọi lại API để biết skill của từng câu).
   const groupMap = new Map(); // skillId -> { skillId, skillName, questionIds }
   ids.forEach(id => {
-    const row = questionsAdminState.currentRows.find(r => String(r.id) === String(id));
-    if (!row) return; // an toàn: id chọn từ dữ liệu cũ đã bị loadQuestionAdminList() làm mới
-    const skillId = String(row.skill_id);
+    const info = questionsAdminState.selectedSkillById.get(String(id));
+    const skillId = String(info?.skillId);
     if (!groupMap.has(skillId)) {
-      groupMap.set(skillId, { skillId, skillName: row.skills?.name || `Kỹ năng #${skillId}`, questionIds: [] });
+      groupMap.set(skillId, { skillId, skillName: info?.skillName || `Kỹ năng #${skillId}`, questionIds: [] });
     }
-    groupMap.get(skillId).questionIds.push(row.id);
+    groupMap.get(skillId).questionIds.push(id);
   });
 
   bulkExamState.skillGroups = Array.from(groupMap.values()).map(g => ({ ...g, sectionId: '', subsectionId: '' }));
@@ -1467,7 +1638,7 @@ function renderQuestionPagination(totalRows, totalPages) {
 
 function goToQuestionPage(delta) {
   questionsAdminState.currentPage += delta;
-  renderQuestionAdminTable();
+  refreshQuestionPage();
   document.getElementById('questions-subview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1480,28 +1651,41 @@ function initQuestionPaginationControls() {
 function initQuestionSearch() {
   const input = document.getElementById('question-search-input');
   if (!input) return;
+  let timer = null;
   input.addEventListener('input', () => {
-    questionsAdminState.currentPage = 1; // đổi từ khóa search -> luôn quay về trang 1
-    renderQuestionAdminTable();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      questionsAdminState.currentPage = 1; // đổi từ khóa search -> luôn quay về trang 1
+      refreshQuestionPage(); // giữ nguyên tick đã chọn
+    }, 300);
   });
 }
 
 function initQuestionSkillFilter() {
   const select = document.getElementById('filter-question-skill');
   if (!select) return;
-  select.addEventListener('change', () => loadQuestionAdminList());
+  select.addEventListener('change', () => {
+    clearQuestionSelection();
+    loadQuestionAdminList();
+  });
 }
 
 function initQuestionExamFilter() {
   const select = document.getElementById('filter-question-exam');
   if (!select) return;
-  select.addEventListener('change', () => loadQuestionAdminList());
+  select.addEventListener('change', () => {
+    clearQuestionSelection();
+    loadQuestionAdminList();
+  });
 }
 
 function initQuestionSortControl() {
   const select = document.getElementById('sort-question-created');
   if (!select) return;
-  select.addEventListener('change', () => loadQuestionAdminList());
+  select.addEventListener('change', () => {
+    clearQuestionSelection();
+    loadQuestionAdminList();
+  });
 }
 
 // Gọi bởi switchAdminSection() (admin.js) khi vào tab "Câu hỏi" —
@@ -2402,16 +2586,41 @@ function openQuestionForm(row = null, mode = 'create') {
 }
 
 // ── Hành động trên từng dòng bảng: Sửa / Nhân bản / Xóa ──────────────────
-function editQuestionRow(id) {
-  const row = questionsAdminState.currentRows.find(r => String(r.id) === String(id));
-  if (!row) return;
-  openQuestionForm(row, 'edit');
+// Tải đủ dữ liệu 1 câu hỏi theo id (không phụ thuộc currentRows).
+async function fetchQuestionFullRow(id) {
+  const res = await fetch(
+    `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?id=eq.${encodeURIComponent(id)}&select=${QUESTION_FULL_SELECT}&limit=1`,
+    { headers: await sbAuthedHeaders() }
+  );
+  if (!res.ok) throw new Error(`Lỗi tải câu hỏi (HTTP ${res.status})`);
+  const rows = await res.json();
+  if (!rows.length) throw new Error('Không tìm thấy câu hỏi (có thể đã bị xóa).');
+  return rows[0];
 }
 
-function duplicateQuestionRow(id) {
-  const row = questionsAdminState.currentRows.find(r => String(r.id) === String(id));
-  if (!row) return;
-  openQuestionForm(row, 'duplicate');
+// Cờ chặn bấm đúp trong lúc đang tải dữ liệu câu hỏi để mở form.
+let questionRowOpening = false;
+
+async function openQuestionRowForm(id, mode) {
+  if (questionRowOpening) return;
+  questionRowOpening = true;
+  try {
+    const row = await fetchQuestionFullRow(id);
+    openQuestionForm(row, mode);
+  } catch (err) {
+    console.error('Lỗi tải câu hỏi để mở form:', err);
+    alert('Không tải được câu hỏi. Vui lòng thử lại.');
+  } finally {
+    questionRowOpening = false;
+  }
+}
+
+async function editQuestionRow(id) {
+  await openQuestionRowForm(id, 'edit');
+}
+
+async function duplicateQuestionRow(id) {
+  await openQuestionRowForm(id, 'duplicate');
 }
 
 async function deleteQuestionRow(id) {
@@ -2438,7 +2647,9 @@ async function deleteQuestionRow(id) {
     );
     if (!deleteRes.ok) throw new Error(`Lỗi xóa câu hỏi: ${deleteRes.status}`);
 
-    await loadQuestionAdminList();
+    questionsAdminState.selectedIds.delete(String(id));
+    questionsAdminState.selectedSkillById.delete(String(id));
+    await loadQuestionAdminList({ keepPage: true });
   } catch (err) {
     console.error('Lỗi xóa câu hỏi:', err);
     alert('Có lỗi khi xóa câu hỏi. Vui lòng thử lại.');
@@ -2575,6 +2786,14 @@ async function saveQuestionToSupabase(payload) {
     if (!res.ok) {
       const errBody = await res.json().catch(() => null);
       throw new Error(errBody?.message || `Lỗi cập nhật câu hỏi (HTTP ${res.status})`);
+    }
+    // Câu đang được tick mà đổi kỹ năng -> gỡ khỏi lựa chọn (tránh gom sai nhóm).
+    const editedKey = String(questionFormState.editingId);
+    const picked = questionsAdminState.selectedSkillById.get(editedKey);
+    if (picked && String(picked.skillId) !== String(payload.skill_id)) {
+      questionsAdminState.selectedIds.delete(editedKey);
+      questionsAdminState.selectedSkillById.delete(editedKey);
+      updateQuestionBulkBar();
     }
     return { isEdit, questionId: questionFormState.editingId };
   } else {
