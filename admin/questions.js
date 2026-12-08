@@ -385,21 +385,30 @@ async function loadQuestionAdminList() {
     let matchedIds = null;
     let excludeIds = null;
 
+    questionsAdminState.selectedIds.clear(); // đổi filter/sort/dữ liệu -> bỏ chọn cũ (giữ ở bước này)
+    questionsAdminState.currentPage = 1;
+
+    if (!examFilter) {
+      // Không lọc đề -> phân trang thật ở server, không tải cả bảng.
+      questionsAdminState.clientRows = null;
+      await refreshQuestionPage();
+      return;
+    }
+
+    // ── Có lọc đề thi: giữ luồng cũ (tải toàn bộ tập kết quả, cột nhẹ),
+    // lưu vào clientRows; refreshQuestionPage() sẽ slice theo trang.
     if (examFilter === '__unassigned__') {
       excludeIds = await fetchAllAssignedQuestionIds();
-    } else if (examFilter) {
+    } else {
       matchedIds = await fetchQuestionIdsForExam(examFilter);
       if (matchedIds.length === 0) {
-        // Đề thi chưa có câu hỏi nào -> khỏi cần gọi question_bank nữa
-        questionsAdminState.currentRows = [];
-        questionsAdminState.currentPage = 1;
-        questionsAdminState.selectedIds.clear();
-        renderQuestionAdminTable();
+        questionsAdminState.clientRows = [];
+        await refreshQuestionPage();
         return;
       }
     }
 
-    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds));
+    let rows = await fetchAllRowsPaged(buildQuestionListUrl(matchedIds, { select: QUESTION_LIST_SELECT }));
 
     // Lọc "Chưa gắn vào đề nào" ở đây (phía client) thay vì nhét excludeIds
     // vào URL — xem comment ở buildQuestionListUrl() lý do đổi.
@@ -408,10 +417,8 @@ async function loadQuestionAdminList() {
       rows = rows.filter(r => !excludeSet.has(String(r.id)));
     }
 
-    questionsAdminState.currentRows = rows;
-    questionsAdminState.currentPage = 1; // reset về trang 1 mỗi khi tải lại (đổi filter/sort...)
-    questionsAdminState.selectedIds.clear(); // dữ liệu mới -> bỏ chọn cũ cho an toàn
-    renderQuestionAdminTable();
+    questionsAdminState.clientRows = rows;
+    await refreshQuestionPage();
   } catch (err) {
     console.error('Lỗi tải danh sách câu hỏi:', err);
     if (tbody) {
@@ -420,31 +427,64 @@ async function loadQuestionAdminList() {
   }
 }
 
-// Áp thêm tìm kiếm theo nội dung (client-side) lên questionsAdminState.currentRows
-// rồi render — gọi lại mỗi khi gõ ô search, KHÔNG gọi lại Supabase.
+// Nạp dữ liệu của TRANG hiện tại rồi vẽ bảng. loadSeq tăng mỗi lần gọi để
+// bỏ qua phản hồi của lần gọi cũ hơn (bấm Trang sau liên tục, đổi filter...).
+async function refreshQuestionPage() {
+  const state = questionsAdminState;
+  const seq = ++state.loadSeq;
+  const page = state.currentPage;
+  const from = (page - 1) * QUESTION_PAGE_SIZE;
+
+  try {
+    if (state.clientRows == null) {
+      const headers = await sbAuthedHeaders({
+        'Range-Unit': 'items',
+        'Range': `${from}-${from + QUESTION_PAGE_SIZE - 1}`,
+        'Prefer': 'count=exact'
+      });
+      const res = await fetch(buildQuestionListUrl(null, { select: QUESTION_LIST_SELECT }), { headers });
+      if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+      if (seq !== state.loadSeq) return; // đã có lần gọi mới hơn
+
+      const total = Number((res.headers.get('Content-Range') || '').split('/')[1]);
+      state.totalCount = Number.isFinite(total) ? total : rows.length;
+      state.currentRows = rows;
+    } else {
+      // Nhánh lọc đề thi: slice phía client trên toàn bộ tập kết quả.
+      // TODO (Bước 6): tối ưu nhánh này.
+      state.totalCount = state.clientRows.length;
+      state.currentRows = state.clientRows.slice(from, from + QUESTION_PAGE_SIZE);
+    }
+    renderQuestionAdminTable();
+  } catch (err) {
+    if (seq !== state.loadSeq) return;
+    console.error('Lỗi tải trang câu hỏi:', err);
+    const tbody = document.getElementById('question-table-body');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">❌ Không tải được danh sách câu hỏi.</div></td></tr>`;
+    }
+  }
+}
+
+// Chỉ vẽ questionsAdminState.currentRows (các dòng của TRANG hiện tại).
+// TODO (Bước 8): tìm kiếm theo từ khóa — hiện ô tìm kiếm chưa lọc được.
 function renderQuestionAdminTable() {
   const tbody = document.getElementById('question-table-body');
   const pagEl = document.getElementById('question-pagination');
   if (!tbody) return;
 
-  const keyword = (document.getElementById('question-search-input')?.value || '').trim().toLowerCase();
-  const rows = questionsAdminState.currentRows;
-  const filtered = keyword
-    ? rows.filter(r => stripHtml(r.question_text).toLowerCase().includes(keyword))
-    : rows;
+  const pageRows = questionsAdminState.currentRows;
+  const totalCount = questionsAdminState.totalCount;
 
-  if (filtered.length === 0) {
+  if (pageRows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">Không có câu hỏi nào khớp bộ lọc.</div></td></tr>`;
     if (pagEl) pagEl.style.display = 'none';
     return;
   }
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / QUESTION_PAGE_SIZE));
-  if (questionsAdminState.currentPage > totalPages) questionsAdminState.currentPage = totalPages;
-  if (questionsAdminState.currentPage < 1) questionsAdminState.currentPage = 1;
-
+  const totalPages = Math.max(1, Math.ceil(totalCount / QUESTION_PAGE_SIZE));
   const startIdx = (questionsAdminState.currentPage - 1) * QUESTION_PAGE_SIZE;
-  const pageRows = filtered.slice(startIdx, startIdx + QUESTION_PAGE_SIZE);
 
   tbody.innerHTML = pageRows.map((r, idx) => {
     const skillName = r.skills?.name || '—';
@@ -486,7 +526,7 @@ function renderQuestionAdminTable() {
   syncQuestionSelectAllCheckbox();
   updateQuestionBulkBar();
 
-  renderQuestionPagination(filtered.length, totalPages);
+  renderQuestionPagination(totalCount, totalPages);
 }
 
 // ============================================================
@@ -1488,7 +1528,7 @@ function renderQuestionPagination(totalRows, totalPages) {
 
 function goToQuestionPage(delta) {
   questionsAdminState.currentPage += delta;
-  renderQuestionAdminTable();
+  refreshQuestionPage();
   document.getElementById('questions-subview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
