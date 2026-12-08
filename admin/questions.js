@@ -16,6 +16,11 @@ const QUESTION_TYPE_LABELS = {
 const QUESTION_PAGE_SIZE = 50;
 const PASSAGE_PAGE_SIZE = 50;
 
+// Select đầy đủ cho 1 câu hỏi — đủ field đổ vào form Sửa/Nhân bản
+// (choices, correct_answer, audio_url, difficulty, passage_id...).
+const QUESTION_FULL_SELECT = 'id,skill_id,question_type,question_text,choices,correct_answer,'
+  + 'audio_url,explanation,difficulty,passage_id,created_at,skills(name)';
+
 const questionsAdminState = {
   currentRows: [],   // danh sách câu hỏi đang hiển thị (theo filter kỹ năng hiện tại)
   currentPage: 1,     // trang hiện tại của bảng câu hỏi (50 items/trang)
@@ -271,8 +276,7 @@ function buildQuestionListUrl(matchedIds) {
   // difficulty) — không chỉ mấy cột hiển thị ở bảng như trước, để click vào
   // dòng là có đủ dữ liệu đổ vào form ngay, không phải gọi thêm 1 API riêng.
   let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
-    + `?select=id,skill_id,question_type,question_text,choices,correct_answer,`
-    + `audio_url,explanation,difficulty,passage_id,created_at,skills(name)`
+    + `?select=${QUESTION_FULL_SELECT}`
     + `&order=created_at.${sortDir}`;
 
   if (skillFilter) url += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
@@ -2402,16 +2406,41 @@ function openQuestionForm(row = null, mode = 'create') {
 }
 
 // ── Hành động trên từng dòng bảng: Sửa / Nhân bản / Xóa ──────────────────
-function editQuestionRow(id) {
-  const row = questionsAdminState.currentRows.find(r => String(r.id) === String(id));
-  if (!row) return;
-  openQuestionForm(row, 'edit');
+// Tải đủ dữ liệu 1 câu hỏi theo id (không phụ thuộc currentRows).
+async function fetchQuestionFullRow(id) {
+  const res = await fetch(
+    `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?id=eq.${encodeURIComponent(id)}&select=${QUESTION_FULL_SELECT}&limit=1`,
+    { headers: await sbAuthedHeaders() }
+  );
+  if (!res.ok) throw new Error(`Lỗi tải câu hỏi (HTTP ${res.status})`);
+  const rows = await res.json();
+  if (!rows.length) throw new Error('Không tìm thấy câu hỏi (có thể đã bị xóa).');
+  return rows[0];
 }
 
-function duplicateQuestionRow(id) {
-  const row = questionsAdminState.currentRows.find(r => String(r.id) === String(id));
-  if (!row) return;
-  openQuestionForm(row, 'duplicate');
+// Cờ chặn bấm đúp trong lúc đang tải dữ liệu câu hỏi để mở form.
+let questionRowOpening = false;
+
+async function openQuestionRowForm(id, mode) {
+  if (questionRowOpening) return;
+  questionRowOpening = true;
+  try {
+    const row = await fetchQuestionFullRow(id);
+    openQuestionForm(row, mode);
+  } catch (err) {
+    console.error('Lỗi tải câu hỏi để mở form:', err);
+    alert('Không tải được câu hỏi. Vui lòng thử lại.');
+  } finally {
+    questionRowOpening = false;
+  }
+}
+
+async function editQuestionRow(id) {
+  await openQuestionRowForm(id, 'edit');
+}
+
+async function duplicateQuestionRow(id) {
+  await openQuestionRowForm(id, 'duplicate');
 }
 
 async function deleteQuestionRow(id) {
