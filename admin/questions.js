@@ -21,8 +21,19 @@ const PASSAGE_PAGE_SIZE = 50;
 const QUESTION_FULL_SELECT = 'id,skill_id,question_type,question_text,choices,correct_answer,'
   + 'audio_url,explanation,difficulty,passage_id,created_at,skills(name)';
 
+// Select cột nhẹ cho bảng danh sách (explanation chỉ để hiện dấu ✓ "có feedback").
+// Chưa được dùng ở bước này.
+const QUESTION_LIST_SELECT = 'id,skill_id,question_type,question_text,explanation,created_at,skills(name)';
+
 const questionsAdminState = {
+  // LƯU Ý (kế hoạch): từ nay currentRows chỉ là các dòng của TRANG hiện tại
+  // (tối đa 50) — CHƯA áp dụng ở bước này, hiện vẫn là toàn bộ danh sách đã lọc.
   currentRows: [],   // danh sách câu hỏi đang hiển thị (theo filter kỹ năng hiện tại)
+  totalCount: 0,      // tổng số câu khớp bộ lọc (dùng khi phân trang ở server)
+  clientRows: null,   // toàn bộ tập kết quả khi lọc theo đề thi (null = không lọc đề)
+  searchIndex: null,  // chỉ mục tìm kiếm {id, skillId, plain} dựng khi người dùng gõ tìm
+  selectedSkillById: new Map(), // id câu đã tick -> { skillId, skillName }
+  loadSeq: 0,         // số thứ tự lần tải, bỏ qua phản hồi cũ
   currentPage: 1,     // trang hiện tại của bảng câu hỏi (50 items/trang)
   selectedIds: new Set(), // id các câu hỏi đang được tick chọn (bulk actions)
   skills: [],         // cache danh sách skills, tránh gọi lại Supabase nhiều lần
@@ -268,20 +279,26 @@ function toggleQuestionPassageField() {
 // trừ quá dài, vượt giới hạn độ dài URL -> PostgREST/hạ tầng trả 400. Việc
 // loại trừ này chuyển sang lọc phía client trong loadQuestionAdminList(),
 // đúng pattern search-box đang lọc trên currentRows sẵn có.
-function buildQuestionListUrl(matchedIds) {
+// Chuỗi tham số lọc dùng chung (kỹ năng + danh sách id theo đề thi). Trả về
+// rỗng hoặc bắt đầu bằng '&'. Tách riêng để sau này chỉ cần thêm tham số
+// lọc mới (vd level) ở 1 chỗ.
+function buildQuestionFilterParams(matchedIds) {
   const skillFilter = document.getElementById('filter-question-skill')?.value || '';
+  let params = '';
+  if (skillFilter) params += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
+  if (Array.isArray(matchedIds)) params += `&id=in.(${matchedIds.join(',')})`;
+  return params;
+}
+
+// select mặc định vẫn là bản đầy đủ nên các nơi gọi hiện tại chạy y như cũ.
+// Thêm tie-break id.asc để thứ tự ổn định khi nhiều dòng trùng created_at.
+function buildQuestionListUrl(matchedIds, { select = QUESTION_FULL_SELECT } = {}) {
   const sortDir = document.getElementById('sort-question-created')?.value === 'asc' ? 'asc' : 'desc';
 
-  // Lấy đủ field cần cho form Sửa/Nhân bản (choices, correct_answer, audio_url,
-  // difficulty) — không chỉ mấy cột hiển thị ở bảng như trước, để click vào
-  // dòng là có đủ dữ liệu đổ vào form ngay, không phải gọi thêm 1 API riêng.
-  let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
-    + `?select=${QUESTION_FULL_SELECT}`
-    + `&order=created_at.${sortDir}`;
-
-  if (skillFilter) url += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
-  if (Array.isArray(matchedIds)) url += `&id=in.(${matchedIds.join(',')})`;
-  return url;
+  return `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
+    + `?select=${select}`
+    + `&order=created_at.${sortDir},id.asc`
+    + buildQuestionFilterParams(matchedIds);
 }
 
 // Lọc theo Đề thi: question_bank không có exam_id trực tiếp (chỉ liên kết
