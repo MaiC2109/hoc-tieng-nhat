@@ -150,6 +150,47 @@
         <!-- ═══ SECTION: VOCAB ═══ -->
         <section class="admin-section" id="section-vocab" data-section="vocab">
 
+          <!-- Khu vực Import CSV -->
+          <div class="admin-panel-card admin-csv-card">
+            <h3><i class="ti ti-file-import"></i> Import từ vựng qua CSV</h3>
+            <p class="admin-hint-text">
+              Cột kỳ vọng trong file CSV:
+              <code>unit, part, word_index, kanji, kana, romaji, hanviet, meaning, example</code>
+              (không cần cột <code>id</code>).
+            </p>
+
+            <div class="admin-csv-controls">
+              <input type="file" id="csv-file-input" accept=".csv" class="admin-file-input" />
+              <button class="btn btn-outline" id="btn-csv-preview">
+                <i class="ti ti-eye"></i> Xem trước
+              </button>
+              <button class="btn btn-primary" id="btn-csv-import" disabled>
+                <i class="ti ti-upload"></i> Import vào Supabase
+              </button>
+            </div>
+
+            <div id="csv-preview-wrap" class="admin-csv-preview-wrap" style="display:none;">
+              <div class="admin-table-scroll">
+                <table class="admin-vocab-table">
+                  <thead>
+                    <tr>
+                      <th style="width:60px;">Unit</th>
+                      <th style="width:60px;">Part</th>
+                      <th style="width:40px;">#</th>
+                      <th>Kanji</th>
+                      <th>Kana</th>
+                      <th>Romaji</th>
+                      <th>Hán Việt</th>
+                      <th>Meaning</th>
+                      <th>Example</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csv-preview-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <!-- Toolbar: lọc theo Unit/Part + nút thêm mới -->
           <div class="admin-vocab-toolbar">
             <div class="admin-filter-group">
@@ -205,47 +246,6 @@
                 <button type="button" class="admin-row-action-btn" id="vocab-page-next" title="Trang sau">
                   <i class="ti ti-chevron-right"></i>
                 </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Khu vực Import CSV -->
-          <div class="admin-panel-card admin-csv-card">
-            <h3><i class="ti ti-file-import"></i> Import từ vựng qua CSV</h3>
-            <p class="admin-hint-text">
-              Cột kỳ vọng trong file CSV:
-              <code>unit, part, word_index, kanji, kana, romaji, hanviet, meaning, example</code>
-              (không cần cột <code>id</code>).
-            </p>
-
-            <div class="admin-csv-controls">
-              <input type="file" id="csv-file-input" accept=".csv" class="admin-file-input" />
-              <button class="btn btn-outline" id="btn-csv-preview">
-                <i class="ti ti-eye"></i> Xem trước
-              </button>
-              <button class="btn btn-primary" id="btn-csv-import" disabled>
-                <i class="ti ti-upload"></i> Import vào Supabase
-              </button>
-            </div>
-
-            <div id="csv-preview-wrap" class="admin-csv-preview-wrap" style="display:none;">
-              <div class="admin-table-scroll">
-                <table class="admin-vocab-table">
-                  <thead>
-                    <tr>
-                      <th style="width:60px;">Unit</th>
-                      <th style="width:60px;">Part</th>
-                      <th style="width:40px;">#</th>
-                      <th>Kanji</th>
-                      <th>Kana</th>
-                      <th>Romaji</th>
-                      <th>Hán Việt</th>
-                      <th>Meaning</th>
-                      <th>Example</th>
-                    </tr>
-                  </thead>
-                  <tbody id="csv-preview-body"></tbody>
-                </table>
               </div>
             </div>
           </div>
