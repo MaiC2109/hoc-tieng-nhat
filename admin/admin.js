@@ -456,10 +456,18 @@ const vocabFilterOptionsState = {
   pairs: []  // [{unit, part}] — toàn bộ cặp unit/part duy nhất đang có trong bảng vocabulary
 };
 
+// Tham số URL lọc cấp độ từ vựng ("&jlpt_level=eq.N2") — rỗng nếu "Tất cả cấp độ".
+function getVocabLevelFilterParam() {
+  const lv = document.getElementById('filter-vocab-level')?.value || '';
+  return isValidJlptLevel(lv) ? `&jlpt_level=eq.${encodeURIComponent(normalizeJlptLevel(lv))}` : '';
+}
+
 // Fetch toàn bộ cặp (unit, part) đang thực sự tồn tại trong bảng vocabulary
 // (chỉ select 2 cột, không tải cả bảng) rồi loại trùng ở client.
 async function loadVocabFilterOptionsFromData() {
-  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=unit,part`;
+  // Chỉ lấy cặp Unit/Part thuộc cấp độ đang lọc (nếu có) — cột thật là jlpt_level.
+  let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=unit,part`;
+  url += getVocabLevelFilterParam();
   const res = await fetch(url, { headers: sbHeaders() });
   if (!res.ok) throw new Error(`Lỗi tải danh sách Unit/Part từ vocabulary: ${res.status}`);
 
@@ -534,6 +542,7 @@ function buildVocabListUrl() {
   let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=*&order=word_index.asc`;
   if (unitFilter) url += `&unit=eq.${encodeURIComponent(unitFilter)}`;
   if (partFilter) url += `&part=eq.${encodeURIComponent(partFilter)}`;
+  url += getVocabLevelFilterParam();
   return url;
 }
 
@@ -652,7 +661,20 @@ function initVocabPaginationControls() {
 function initVocabFilters() {
   const unitSelect = document.getElementById('filter-unit');
   const partSelect = document.getElementById('filter-part');
+  const levelSelect = document.getElementById('filter-vocab-level');
   if (!unitSelect || !partSelect) return;
+
+  // Bộ lọc cấp độ: mặc định "Tất cả cấp độ". Đổi cấp độ -> reset Unit/Part,
+  // dựng lại options theo cấp độ mới rồi tải lại danh sách.
+  if (levelSelect) {
+    fillLevelSelect(levelSelect, { includeAll: true, value: '' });
+    levelSelect.addEventListener('change', async () => {
+      unitSelect.value = '';
+      partSelect.value = '';
+      await populateVocabFilterDropdowns();
+      loadVocabAdminList();
+    });
+  }
 
   unitSelect.addEventListener('change', () => {
     updateVocabPartFilterOptions(); // Unit đổi -> Part phải tính lại option theo đúng Unit mới
