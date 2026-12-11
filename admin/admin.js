@@ -49,6 +49,42 @@ function escHtml(v) {
     .replace(/"/g, '&quot;');
 }
 
+// ============================================================
+//  HELPER CẤP ĐỘ JLPT (dùng chung các màn admin)
+//  Phụ thuộc /jlpt-levels.js (JLPT_LEVELS, isValidJlptLevel) — phải nạp trước file này.
+// ============================================================
+
+// Cấp độ mặc định khi form không có bộ lọc hợp lệ (khớp DEFAULT của cột jlpt_level).
+const ADMIN_DEFAULT_LEVEL = 'N3';
+
+// Đổ <option> cấp độ (N5 -> N1) vào <select>. includeAll: thêm option đầu value="" (allLabel).
+// value: giá trị chọn sẵn, chỉ áp dụng nếu hợp lệ (hoặc '' khi includeAll).
+function fillLevelSelect(selectEl, { includeAll = false, allLabel = 'Tất cả cấp độ', value = '' } = {}) {
+  if (!selectEl) return;
+  const options = [];
+  if (includeAll) options.push(`<option value="">${escHtml(allLabel)}</option>`);
+  JLPT_LEVELS.forEach((lv) => {
+    options.push(`<option value="${escHtml(lv)}">${escHtml(lv)}</option>`);
+  });
+  selectEl.innerHTML = options.join('');
+  if (isValidJlptLevel(value)) {
+    selectEl.value = normalizeJlptLevel(value);
+  } else if (includeAll && value === '') {
+    selectEl.value = '';
+  }
+}
+
+// Cấp độ dùng làm mặc định cho form tạo mới: lấy giá trị bộ lọc nếu hợp lệ, không thì N3.
+function resolveFormLevel(filterValue) {
+  return isValidJlptLevel(filterValue) ? normalizeJlptLevel(filterValue) : ADMIN_DEFAULT_LEVEL;
+}
+
+// Badge cấp độ (tái dùng class exam-status-badge). Giá trị không hợp lệ -> chuỗi rỗng.
+function levelBadgeHtml(level) {
+  if (!isValidJlptLevel(level)) return '';
+  return `<span class="exam-status-badge">${escHtml(normalizeJlptLevel(level))}</span>`;
+}
+
 // Chuyển 1 chuỗi feedback/explanation thô (nhập từ form câu hỏi, có thể
 // chứa markdown đơn giản **đậm**/*nghiêng*) thành HTML an toàn để gán vào
 // innerHTML. Dùng lại escHtml() ở trên để escape trước, rồi mới áp dụng
