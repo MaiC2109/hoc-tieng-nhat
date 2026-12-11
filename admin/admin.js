@@ -39,6 +39,25 @@ function sbHeaders(extra = {}) {
   };
 }
 
+// Header dùng access token THẬT của admin đang đăng nhập (không phải anon key).
+// Dùng cho mọi lệnh GHI (POST/PATCH/DELETE) để RLS nhận diện đúng admin qua is_admin().
+// Cùng nội dung với bản trong questions.js (nạp sau, ghi đè bằng hàm y hệt — không xung đột).
+async function sbAuthedHeaders(extra = {}) {
+  let token = ADMIN_CONFIG.supabaseAnonKey;
+  try {
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (session && session.access_token) token = session.access_token;
+  } catch (e) {
+    console.error('Lỗi lấy session admin để gọi API:', e);
+  }
+  return {
+    'apikey': ADMIN_CONFIG.supabaseAnonKey,
+    'Authorization': `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    ...extra
+  };
+}
+
 // Escape text trước khi chèn vào innerHTML — tránh vỡ layout nếu dữ liệu
 // có ký tự đặc biệt (&, <, >, ")
 function escHtml(v) {
@@ -758,7 +777,7 @@ function populateVocabFormPartOptions(scopeUnitName) {
 async function createUnitCategory(name) {
   const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units`, {
     method: 'POST',
-    headers: sbHeaders({ 'Prefer': 'return=representation' }),
+    headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
     body: JSON.stringify({ name })
   });
 
@@ -777,7 +796,7 @@ async function createUnitCategory(name) {
 async function createPartCategory(unitId, name) {
   const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts`, {
     method: 'POST',
-    headers: sbHeaders({ 'Prefer': 'return=representation' }),
+    headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
     body: JSON.stringify({ unit_id: unitId, name })
   });
 
@@ -1052,7 +1071,7 @@ async function submitVocabForm(e) {
         `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?id=eq.${vocabFormState.editingId}`,
         {
           method: 'PATCH',
-          headers: sbHeaders({ 'Prefer': 'return=representation' }),
+          headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
           body: JSON.stringify(payload)
         }
       );
@@ -1075,7 +1094,7 @@ async function submitVocabForm(e) {
 
       const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}`, {
         method: 'POST',
-        headers: sbHeaders({ 'Prefer': 'return=representation' }),
+        headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
         body: JSON.stringify(payload)
       });
 
@@ -1247,7 +1266,7 @@ async function renameUnitCategory(unitId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?id=eq.${unitId}`, {
       method: 'PATCH',
-      headers: sbHeaders({ 'Prefer': 'return=representation' }),
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
       body: JSON.stringify({ name: newName })
     });
     if (!res.ok) throw new Error(`Lỗi đổi tên Unit: ${res.status}`);
@@ -1281,7 +1300,7 @@ async function deleteUnitCategory(unitId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?id=eq.${unitId}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
     if (!res.ok) throw new Error(`Lỗi xóa Unit: ${res.status}`);
 
@@ -1303,7 +1322,7 @@ async function renamePartCategory(partId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?id=eq.${partId}`, {
       method: 'PATCH',
-      headers: sbHeaders({ 'Prefer': 'return=representation' }),
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
       body: JSON.stringify({ name: newName })
     });
     if (!res.ok) throw new Error(`Lỗi đổi tên Part: ${res.status}`);
@@ -1338,7 +1357,7 @@ async function deletePartCategory(partId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?id=eq.${partId}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
     if (!res.ok) throw new Error(`Lỗi xóa Part: ${res.status}`);
 
@@ -1534,7 +1553,7 @@ async function handleCsvImportClick() {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}`, {
       method: 'POST',
-      headers: sbHeaders({ 'Prefer': 'return=minimal' }),
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=minimal' }),
       body: JSON.stringify(csvImportState.rows.map(r => ({ ...r, jlpt_level: csvLevel })))
     });
 
@@ -1586,7 +1605,7 @@ async function deleteVocab(id) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?id=eq.${id}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
 
     if (!res.ok) throw new Error(`Lỗi xóa từ vựng: ${res.status}`);
