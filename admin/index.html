@@ -160,6 +160,8 @@
             </p>
 
             <div class="admin-csv-controls">
+              <label for="csv-vocab-level">Cấp độ cho cả file</label>
+              <select id="csv-vocab-level" class="admin-select"></select>
               <input type="file" id="csv-file-input" accept=".csv" class="admin-file-input" />
               <button class="btn btn-outline" id="btn-csv-preview">
                 <i class="ti ti-eye"></i> Xem trước
@@ -170,6 +172,7 @@
             </div>
 
             <div id="csv-preview-wrap" class="admin-csv-preview-wrap" style="display:none;">
+              <p class="admin-hint-text" id="csv-preview-level-note"></p>
               <div class="admin-table-scroll">
                 <table class="admin-vocab-table">
                   <thead>
@@ -1074,6 +1077,13 @@
     <div class="admin-slide-panel-body">
       <form id="vocab-form">
         <input type="hidden" id="vocab-form-id" value="" />
+
+        <div class="admin-form-row">
+          <div class="admin-form-group">
+            <label for="vocab-level">Cấp độ</label>
+            <select id="vocab-level" required></select>
+          </div>
+        </div>
 
         <div class="admin-form-row">
           <div class="admin-form-group">

@@ -669,6 +669,12 @@ function initVocabFilters() {
   if (levelSelect) {
     fillLevelSelect(levelSelect, { includeAll: true, value: '' });
     levelSelect.addEventListener('change', async () => {
+      // Ô cấp độ của khối import CSV lấy cấp độ đang lọc làm mặc định
+      const csvLevelSelect = document.getElementById('csv-vocab-level');
+      if (csvLevelSelect) {
+        csvLevelSelect.value = resolveFormLevel(levelSelect.value);
+        updateCsvLevelNote();
+      }
       unitSelect.value = '';
       partSelect.value = '';
       await populateVocabFilterDropdowns();
@@ -888,6 +894,11 @@ async function openVocabForm() {
     errorEl.textContent = 'Không tải được danh mục Unit/Part.';
   }
 
+  // Cấp độ mặc định = cấp độ đang lọc (hoặc N3 nếu đang xem "Tất cả cấp độ")
+  fillLevelSelect(document.getElementById('vocab-level'), {
+    value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+  });
+
   populateVocabFormUnitOptions();
   populateVocabFormPartOptions('');
 
@@ -943,6 +954,9 @@ async function editVocab(id) {
     errorEl.textContent = 'Không tải được danh mục Unit/Part.';
   }
 
+  // Cấp độ của từ đang sửa (thiếu/không hợp lệ -> N3)
+  fillLevelSelect(document.getElementById('vocab-level'), { value: resolveFormLevel(row.jlpt_level) });
+
   populateVocabFormUnitOptions();
   populateVocabFormPartOptions(row.unit);
 
@@ -985,6 +999,7 @@ async function submitVocabForm(e) {
   const submitBtn = document.getElementById('vocab-form-submit-btn');
   errorEl.textContent = '';
 
+  const jlptLevel = document.getElementById('vocab-level').value;
   const unit = document.getElementById('vocab-unit').value;
   const part = document.getElementById('vocab-part').value;
   const kanji = document.getElementById('vocab-kanji').value.trim();
@@ -994,6 +1009,10 @@ async function submitVocabForm(e) {
   const meaning = document.getElementById('vocab-meaning').value.trim();
   const example = document.getElementById('vocab-example').value.trim();
 
+  if (!isValidJlptLevel(jlptLevel)) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ (N5–N1).';
+    return;
+  }
   if (!unit || unit === '__new__' || !part || part === '__new__') {
     errorEl.textContent = 'Vui lòng chọn đầy đủ Unit và Part.';
     return;
@@ -1018,6 +1037,7 @@ async function submitVocabForm(e) {
     if (isEdit) {
       // Update: KHÔNG gửi word_index — giữ nguyên giá trị đã có trong Supabase.
       const payload = {
+        jlpt_level: jlptLevel,
         unit,
         part,
         kanji: kanji || null,
@@ -1041,6 +1061,7 @@ async function submitVocabForm(e) {
     } else {
       // Create: word_index = giá trị đã tính sẵn ở openVocabForm() (tăng dần toàn cục).
       const payload = {
+        jlpt_level: jlptLevel,
         unit,
         part,
         word_index: vocabFormState.computedWordIndex,
@@ -1366,6 +1387,10 @@ function validateCsvRows(rawRows, fields) {
   if (fields.some(f => f.trim().toLowerCase() === 'id')) {
     throw new Error('File CSV không được có cột "id".');
   }
+  // Cấp độ chọn ở ô phía trên cho cả file — không nhận từ file để tránh 2 nguồn mâu thuẫn
+  if (fields.some(f => ['level', 'jlpt_level'].includes(f.trim().toLowerCase()))) {
+    throw new Error('File CSV không cần cột level; chọn cấp độ ở ô phía trên.');
+  }
 
   const cleanRows = [];
   rawRows.forEach((row, idx) => {
@@ -1424,7 +1449,20 @@ function renderCsvPreview(rows) {
     </tr>
   `).join('');
 
+  updateCsvLevelNote();
   previewWrap.style.display = 'block';
+}
+
+// Cấp độ đang chọn cho cả lần import CSV (không hợp lệ -> '')
+function getCsvVocabLevel() {
+  const lv = document.getElementById('csv-vocab-level')?.value || '';
+  return isValidJlptLevel(lv) ? normalizeJlptLevel(lv) : '';
+}
+
+// Dòng ghi chú phía trên bảng xem trước; cập nhật mỗi khi đổi ô chọn cấp độ (không cần xem trước lại)
+function updateCsvLevelNote() {
+  const noteEl = document.getElementById('csv-preview-level-note');
+  if (noteEl) noteEl.textContent = `Cấp độ áp dụng: ${getCsvVocabLevel() || '—'}`;
 }
 
 // Nút "Xem trước" — parse file CSV đang chọn ở input, validate, hiện bảng preview.
@@ -1481,7 +1519,13 @@ async function handleCsvImportClick() {
     return;
   }
 
-  if (!confirm(`Import ${csvImportState.rows.length} dòng từ vựng vào Supabase?`)) return;
+  const csvLevel = getCsvVocabLevel();
+  if (!csvLevel) {
+    alert('Vui lòng chọn cấp độ hợp lệ cho cả file.');
+    return;
+  }
+
+  if (!confirm(`Import ${csvImportState.rows.length} dòng từ vựng cấp độ ${csvLevel}?`)) return;
 
   const originalText = importBtn.innerHTML;
   importBtn.disabled = true;
@@ -1491,7 +1535,7 @@ async function handleCsvImportClick() {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}`, {
       method: 'POST',
       headers: sbHeaders({ 'Prefer': 'return=minimal' }),
-      body: JSON.stringify(csvImportState.rows)
+      body: JSON.stringify(csvImportState.rows.map(r => ({ ...r, jlpt_level: csvLevel })))
     });
 
     if (!res.ok) throw new Error(`Lỗi import: ${res.status}`);
@@ -1513,6 +1557,13 @@ async function handleCsvImportClick() {
 }
 
 function initCsvImportControls() {
+  const csvLevelSelect = document.getElementById('csv-vocab-level');
+  if (csvLevelSelect) {
+    fillLevelSelect(csvLevelSelect, {
+      value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+    });
+    csvLevelSelect.addEventListener('change', updateCsvLevelNote);
+  }
   document.getElementById('btn-csv-preview')?.addEventListener('click', handleCsvPreviewClick);
   document.getElementById('btn-csv-import')?.addEventListener('click', handleCsvImportClick);
   // Chọn file mới -> xóa preview/kết quả validate cũ, tránh import nhầm dữ liệu của file trước
