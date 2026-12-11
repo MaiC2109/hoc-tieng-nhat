@@ -442,7 +442,7 @@ const vocabAdminState = {
 // "Quản lý Unit/Part". Không đổi schema vocabulary — vocabulary.unit/part
 // vẫn là text, categoriesState chỉ là nguồn "gợi ý chuẩn hóa".
 const categoriesState = {
-  units: [],  // [{id, name}]
+  units: [],  // [{id, name, jlpt_level}] — mỗi Unit thuộc 1 cấp độ; tên Unit chỉ duy nhất TRONG cùng cấp độ
   parts: []   // [{id, unit_id, name}]
 };
 
@@ -454,7 +454,7 @@ function _naturalSort(list, keyFn = (x) => x) {
 
 async function loadCategories() {
   const [unitsRes, partsRes] = await Promise.all([
-    fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?select=id,name`, { headers: sbHeaders() }),
+    fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?select=id,name,jlpt_level`, { headers: sbHeaders() }),
     fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?select=id,unit_id,name`, { headers: sbHeaders() })
   ]);
   if (!unitsRes.ok) throw new Error(`Lỗi tải danh mục units: ${unitsRes.status}`);
@@ -746,11 +746,22 @@ async function computeNextWordIndex() {
 
 // Đổ option Unit cho form từ danh mục thật (bảng units), thêm option
 // "+ Thêm Unit mới..." để tạo Unit hoàn toàn mới nếu cần.
+// Cấp độ đang chọn trong form từ vựng (không hợp lệ -> N3)
+function getVocabFormLevel() {
+  return resolveFormLevel(document.getElementById('vocab-level')?.value);
+}
+
+// Tìm Unit theo tên TRONG đúng cấp độ (tên có thể trùng giữa các cấp độ)
+function findUnitByName(name, level) {
+  return categoriesState.units.find(u => u.name === name && u.jlpt_level === level);
+}
+
 function populateVocabFormUnitOptions() {
   const select = document.getElementById('vocab-unit');
   if (!select) return;
 
-  const sortedUnits = _naturalSort(categoriesState.units, u => u.name);
+  const formLevel = getVocabFormLevel();
+  const sortedUnits = _naturalSort(categoriesState.units.filter(u => u.jlpt_level === formLevel), u => u.name);
 
   select.innerHTML = `<option value="">— Chọn Unit —</option>` +
     sortedUnits.map(u => `<option value="${escHtml(u.name)}">${escHtml(u.name)}</option>`).join('') +
@@ -763,7 +774,7 @@ function populateVocabFormPartOptions(scopeUnitName) {
   const select = document.getElementById('vocab-part');
   if (!select) return;
 
-  const unitObj = categoriesState.units.find(u => u.name === scopeUnitName);
+  const unitObj = findUnitByName(scopeUnitName, getVocabFormLevel());
   const scopedParts = unitObj ? categoriesState.parts.filter(p => p.unit_id === unitObj.id) : [];
   const sortedParts = _naturalSort(scopedParts, p => p.name);
 
@@ -773,16 +784,17 @@ function populateVocabFormPartOptions(scopeUnitName) {
 }
 
 // Tạo 1 Unit mới trong bảng units (INSERT thật, không chỉ thêm option tạm
-// ở client). unique(name) ở DB sẽ chặn trùng tên.
-async function createUnitCategory(name) {
+// ở client). unique(jlpt_level, name) ở DB sẽ chặn trùng tên trong cùng cấp độ.
+async function createUnitCategory(name, level) {
+  if (!isValidJlptLevel(level)) throw new Error('Cấp độ Unit không hợp lệ.');
   const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units`, {
     method: 'POST',
     headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
-    body: JSON.stringify({ name })
+    body: JSON.stringify({ name, jlpt_level: level })
   });
 
   if (!res.ok) {
-    if (res.status === 409) throw new Error(`Unit "${name}" đã tồn tại.`);
+    if (res.status === 409) throw new Error(`Unit "${name}" đã tồn tại ở cấp độ ${level}.`);
     throw new Error(`Lỗi tạo Unit: ${res.status}`);
   }
 
@@ -833,8 +845,9 @@ async function onVocabUnitChange() {
 
     if (newUnitName) {
       try {
-        const existing = categoriesState.units.find(u => u.name === newUnitName);
-        const unitObj = existing || await createUnitCategory(newUnitName);
+        const formLevel = getVocabFormLevel();
+        const existing = findUnitByName(newUnitName, formLevel);
+        const unitObj = existing || await createUnitCategory(newUnitName, formLevel);
         populateVocabFormUnitOptions();
         select.value = unitObj.name;
       } catch (err) {
@@ -858,7 +871,7 @@ async function onVocabPartChange() {
 
   if (partSelect.value === '__new__') {
     const unitName = unitSelect.value;
-    const unitObj = categoriesState.units.find(u => u.name === unitName);
+    const unitObj = findUnitByName(unitName, getVocabFormLevel());
 
     if (!unitObj) {
       alert('Vui lòng chọn Unit hợp lệ trước khi thêm Part mới.');
@@ -1117,6 +1130,12 @@ function initVocabFormControls() {
   document.getElementById('vocab-form-close-btn')?.addEventListener('click', closeVocabForm);
   document.getElementById('vocab-form-cancel-btn')?.addEventListener('click', closeVocabForm);
   document.getElementById('vocab-form-overlay')?.addEventListener('click', closeVocabForm);
+  // Đổi cấp độ trong form -> danh sách Unit/Part chỉ còn của cấp độ đó, bỏ Unit/Part đã chọn
+  document.getElementById('vocab-level')?.addEventListener('change', () => {
+    populateVocabFormUnitOptions();
+    populateVocabFormPartOptions('');
+    refreshAudioFilenamePreview();
+  });
   document.getElementById('vocab-unit')?.addEventListener('change', onVocabUnitChange);
   document.getElementById('vocab-part')?.addEventListener('change', onVocabPartChange);
   document.getElementById('vocab-form')?.addEventListener('submit', submitVocabForm);
@@ -1134,6 +1153,11 @@ async function openCategoryManager() {
   const overlay = document.getElementById('category-manager-overlay');
   const panel = document.getElementById('category-manager-panel');
   const listEl = document.getElementById('category-list');
+
+  // Mặc định xem/tạo Unit ở cấp độ đang lọc ở danh sách từ vựng (hoặc N3)
+  fillLevelSelect(document.getElementById('category-level-select'), {
+    value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+  });
 
   overlay.style.display = 'block';
   panel.style.display = 'flex';
@@ -1153,14 +1177,20 @@ function closeCategoryManager() {
   document.getElementById('category-manager-panel').style.display = 'none';
 }
 
+// Cấp độ đang chọn trong panel Quản lý Unit/Part (lọc danh sách + cấp độ của Unit mới)
+function getCategoryManagerLevel() {
+  return resolveFormLevel(document.getElementById('category-level-select')?.value);
+}
+
 function renderCategoryManager() {
   const wrap = document.getElementById('category-list');
   if (!wrap) return;
 
-  const sortedUnits = _naturalSort(categoriesState.units, u => u.name);
+  const viewLevel = getCategoryManagerLevel();
+  const sortedUnits = _naturalSort(categoriesState.units.filter(u => u.jlpt_level === viewLevel), u => u.name);
 
   if (sortedUnits.length === 0) {
-    wrap.innerHTML = `<div class="empty-state" style="padding:20px 0;">Chưa có Unit nào. Thêm Unit đầu tiên ở trên.</div>`;
+    wrap.innerHTML = `<div class="empty-state" style="padding:20px 0;">Chưa có Unit nào ở cấp độ ${escHtml(viewLevel)}. Thêm Unit đầu tiên ở trên.</div>`;
     return;
   }
 
@@ -1216,7 +1246,7 @@ async function addUnitCategoryFromPanel() {
   if (!name) return;
 
   try {
-    await createUnitCategory(name);
+    await createUnitCategory(name, getCategoryManagerLevel());
     input.value = '';
     renderCategoryManager();
   } catch (err) {
@@ -1241,8 +1271,9 @@ async function addPartCategoryFromPanel(unitId) {
 
 // Đếm nhanh số từ vựng đang dùng 1 cặp unit(/part) — dùng header
 // Prefer: count=exact, không cần tải data thật.
-async function countVocabUsage(unitName, partName = null) {
+async function countVocabUsage(unitName, partName = null, level = null) {
   let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=id&limit=1&unit=eq.${encodeURIComponent(unitName)}`;
+  if (isValidJlptLevel(level)) url += `&jlpt_level=eq.${encodeURIComponent(normalizeJlptLevel(level))}`;
   if (partName !== null) url += `&part=eq.${encodeURIComponent(partName)}`;
 
   const res = await fetch(url, { headers: sbHeaders({ 'Prefer': 'count=exact' }) });
@@ -1286,7 +1317,7 @@ async function deleteUnitCategory(unitId) {
 
   let usageCount = 0;
   try {
-    usageCount = await countVocabUsage(unit.name);
+    usageCount = await countVocabUsage(unit.name, null, unit.jlpt_level);
   } catch (err) {
     console.error('Lỗi kiểm tra usage trước khi xóa Unit:', err);
   }
@@ -1343,7 +1374,7 @@ async function deletePartCategory(partId) {
 
   let usageCount = 0;
   try {
-    if (unit) usageCount = await countVocabUsage(unit.name, part.name);
+    if (unit) usageCount = await countVocabUsage(unit.name, part.name, unit.jlpt_level);
   } catch (err) {
     console.error('Lỗi kiểm tra usage trước khi xóa Part:', err);
   }
@@ -1374,6 +1405,7 @@ function initCategoryManagerControls() {
   document.getElementById('category-manager-close-btn')?.addEventListener('click', closeCategoryManager);
   document.getElementById('category-manager-overlay')?.addEventListener('click', closeCategoryManager);
   document.getElementById('btn-add-unit-category')?.addEventListener('click', addUnitCategoryFromPanel);
+  document.getElementById('category-level-select')?.addEventListener('change', renderCategoryManager);
 }
 
 // ============================================================
