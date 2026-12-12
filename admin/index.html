@@ -723,6 +723,12 @@
 
     <div class="admin-slide-panel-body">
 
+      <!-- Cấp độ áp cho CẢ lần import, dùng chung 2 tab (file CSV không có cột level) -->
+      <div class="admin-form-group" style="margin-bottom:16px;">
+        <label for="question-import-level">Cấp độ cho cả lần import</label>
+        <select id="question-import-level" class="admin-select"></select>
+      </div>
+
       <!-- Tab chọn kiểu import — mỗi tab có bộ cột CSV và luồng validate khác nhau -->
       <div class="admin-tab-switch" style="display:flex; gap:8px; margin-bottom:16px; border-bottom:1px solid var(--line, #e5e0d8);">
         <button type="button" class="admin-tab-btn is-active" id="question-import-tabbtn-simple" onclick="switchQuestionImportTab('simple')"
