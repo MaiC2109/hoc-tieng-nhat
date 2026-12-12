@@ -76,7 +76,7 @@ async function loadExamsSection() {
 async function loadExamAdminList() {
   const tbody = document.getElementById('exam-table-body');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Đang tải dữ liệu...</div></td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state">Đang tải dữ liệu...</div></td></tr>';
 
   try {
     const headers = await sbAuthedHeaders();
@@ -112,7 +112,7 @@ async function loadExamAdminList() {
     applyExamListFilters({ keepPage: true }); // tải lại sau lưu/xóa/quay về: giữ trang đang xem
   } catch (err) {
     console.error('Lỗi tải danh sách đề thi:', err);
-    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Có lỗi khi tải danh sách đề thi.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state">Có lỗi khi tải danh sách đề thi.</div></td></tr>';
   }
 }
 
@@ -520,13 +520,17 @@ function renderExamAdminTable(exams, sectionCountByExam) {
   if (!tbody) return;
 
   if (!exams.length) {
-    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Chưa có đề thi nào. Bấm "Tạo đề mới" để bắt đầu.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state">Chưa có đề thi nào. Bấm "Tạo đề mới" để bắt đầu.</div></td></tr>';
     return;
   }
 
-  tbody.innerHTML = exams.map(exam => `
+  // STT liên tục qua các trang (exams chỉ là các dòng của trang hiện tại)
+  const sttOffset = (examAdminState.currentPage - 1) * EXAM_PAGE_SIZE;
+
+  tbody.innerHTML = exams.map((exam, idx) => `
     <tr class="admin-clickable-row" data-exam-id="${escHtml(exam.id)}" onclick="openExamDetail('${escHtml(exam.id)}')">
-      <td>${escHtml(exam.title)}</td>
+      <td style="text-align:center;">${sttOffset + idx + 1}</td>
+      <td style="max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(exam.title)}">${escHtml(exam.title)}</td>
       <td>${escHtml(exam.exam_type || '—')}</td>
       <td>${levelBadgeHtml(exam.jlpt_level) || '—'}</td>
       <td>
