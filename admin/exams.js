@@ -12,7 +12,10 @@
 // ============================================================
 
 let examsFragmentLoaded = false;
+const EXAM_PAGE_SIZE = 50; // số đề mỗi trang ở danh sách (phân trang phía client)
+
 const examAdminState = {
+  currentPage: 1,        // trang hiện tại của danh sách đã lọc
   rows: [],              // toàn bộ đề thi (chưa lọc) — load 1 lần từ loadExamAdminList()
   skillIdByExam: {},      // { exam_id: skill_id } — chỉ có với đề loại "skill" (1 section duy nhất)
   sectionCountByExam: {}, // { exam_id: số section } — dùng lại cho cột "Số section"
@@ -106,7 +109,7 @@ async function loadExamAdminList() {
     examAdminState.skillIdByExam = skillIdByExam;
     examAdminState.sectionCountByExam = sectionCountByExam;
     await populateExamFilterSkillOptions();
-    applyExamListFilters();
+    applyExamListFilters({ keepPage: true }); // tải lại sau lưu/xóa/quay về: giữ trang đang xem
   } catch (err) {
     console.error('Lỗi tải danh sách đề thi:', err);
     tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Có lỗi khi tải danh sách đề thi.</div></td></tr>';
@@ -167,7 +170,10 @@ function toggleExamSortDirection() {
 // không sửa) -> render lại bảng. Lọc/sort hoàn toàn phía client vì
 // examAdminState.rows đã tải đủ 1 lần từ loadExamAdminList(), không cần
 // query lại Supabase mỗi lần đổi filter.
-function applyExamListFilters() {
+// keepPage=true: giữ trang hiện tại (dùng khi tải lại sau lưu/xóa/quay lại từ chi tiết);
+// mặc định đổi bộ lọc/sắp xếp/từ khóa -> về trang 1.
+function applyExamListFilters({ keepPage = false } = {}) {
+  if (!keepPage) examAdminState.currentPage = 1;
   const f = examAdminState.filters;
   f.search = document.getElementById('exam-search-input')?.value.trim().toLowerCase() || '';
   f.examType = document.getElementById('exam-filter-type')?.value || '';
@@ -214,7 +220,42 @@ function applyExamListFilters() {
     return (valA > valB ? 1 : -1) * dir;
   });
 
-  renderExamAdminTable(rows, examAdminState.sectionCountByExam);
+  // Cắt trang phía client (rows đã tải đủ 1 lần); trang vượt quá cuối (vd vừa xóa đề cuối) -> lùi về trang cuối.
+  const totalPages = Math.max(1, Math.ceil(rows.length / EXAM_PAGE_SIZE));
+  if (examAdminState.currentPage > totalPages) examAdminState.currentPage = totalPages;
+  const start = (examAdminState.currentPage - 1) * EXAM_PAGE_SIZE;
+
+  renderExamAdminTable(rows.slice(start, start + EXAM_PAGE_SIZE), examAdminState.sectionCountByExam);
+  renderExamPagination(rows.length, totalPages);
+}
+
+function renderExamPagination(totalRows, totalPages) {
+  const pagEl = document.getElementById('exam-pagination');
+  if (!pagEl) return;
+  if (totalPages <= 1) {
+    pagEl.style.display = 'none';
+    return;
+  }
+
+  const page = examAdminState.currentPage;
+  const startIdx = (page - 1) * EXAM_PAGE_SIZE + 1;
+  const endIdx = Math.min(page * EXAM_PAGE_SIZE, totalRows);
+
+  pagEl.style.display = 'flex';
+  const infoEl = document.getElementById('exam-pagination-info');
+  const currentEl = document.getElementById('exam-pagination-current');
+  if (infoEl) infoEl.textContent = `Hiển thị ${startIdx}–${endIdx} / ${totalRows} đề thi`;
+  if (currentEl) currentEl.textContent = `Trang ${page} / ${totalPages}`;
+  const prevBtn = document.getElementById('exam-page-prev');
+  const nextBtn = document.getElementById('exam-page-next');
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= totalPages;
+}
+
+function goToExamPage(delta) {
+  examAdminState.currentPage += delta;
+  applyExamListFilters({ keepPage: true });
+  document.getElementById('exam-list-view')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 
@@ -2681,6 +2722,8 @@ function initExamFormControls() {
   document.getElementById('exam-form')?.addEventListener('submit', submitExamForm);
   document.getElementById('exam-type')?.addEventListener('change', onExamTypeChangeInForm);
   document.getElementById('exam-level')?.addEventListener('change', updateExamLevelPublishHint);
+  document.getElementById('exam-page-prev')?.addEventListener('click', () => goToExamPage(-1));
+  document.getElementById('exam-page-next')?.addEventListener('click', () => goToExamPage(1));
   // Ô lọc cấp độ ở danh sách (mặc định "Tất cả cấp độ"); onchange đã gắn sẵn trong exams.html
   fillLevelSelect(document.getElementById('exam-filter-level'), { includeAll: true, value: '' });
 

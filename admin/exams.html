@@ -77,6 +77,19 @@
         </tbody>
       </table>
     </div>
+    <!-- Phân trang phía client (giống danh sách câu hỏi); ẩn khi chỉ có 1 trang -->
+    <div class="admin-pagination" id="exam-pagination" style="display:none;">
+      <span class="admin-pagination-info" id="exam-pagination-info"></span>
+      <div class="admin-pagination-controls">
+        <button type="button" class="admin-row-action-btn" id="exam-page-prev" title="Trang trước">
+          <i class="ti ti-chevron-left"></i>
+        </button>
+        <span class="admin-pagination-current" id="exam-pagination-current"></span>
+        <button type="button" class="admin-row-action-btn" id="exam-page-next" title="Trang sau">
+          <i class="ti ti-chevron-right"></i>
+        </button>
+      </div>
+    </div>
   </div>
 
 </div>
@@ -148,17 +161,19 @@
         <input type="text" id="exam-title" class="admin-select" placeholder="Ví dụ: JLPT N4 thử số 1" />
       </div>
 
-      <div class="admin-form-group">
-        <label for="exam-level">Cấp độ</label>
-        <select id="exam-level" class="admin-select"></select>
-      </div>
-
-      <div class="admin-form-group">
-        <label for="exam-type">Loại đề</label>
-        <select id="exam-type" class="admin-select">
-          <option value="full">full — đủ các kỹ năng</option>
-          <option value="skill">skill — 1 kỹ năng riêng</option>
-        </select>
+      <!-- Cấp độ và Loại đề cùng 1 dòng -->
+      <div class="admin-form-row">
+        <div class="admin-form-group">
+          <label for="exam-level">Cấp độ</label>
+          <select id="exam-level" class="admin-select"></select>
+        </div>
+        <div class="admin-form-group">
+          <label for="exam-type">Loại đề</label>
+          <select id="exam-type" class="admin-select">
+            <option value="full">full — đủ các kỹ năng</option>
+            <option value="skill">skill — 1 kỹ năng riêng</option>
+          </select>
+        </div>
       </div>
 
       <!-- Chỉ hiện khi Loại đề = skill — toggle qua onExamTypeChangeInForm()
