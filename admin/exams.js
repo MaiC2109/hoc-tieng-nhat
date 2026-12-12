@@ -2454,8 +2454,11 @@ async function openQuestionPicker(subsectionId) {
 
   document.getElementById('question-picker-search').value = '';
   document.getElementById('question-picker-error').textContent = '';
+  // Chỉ hiện câu hỏi CÙNG cấp độ với đề (cột jlpt_level). Câu đã nằm trong đề nhưng lệch
+  // cấp độ không có trong danh sách -> không bị tick/bỏ tick, nên KHÔNG bị gỡ khi lưu.
+  const examLevel = resolveFormLevel(examDetailState.exam?.jlpt_level);
   document.getElementById('question-picker-skill-hint').textContent =
-    `Chỉ hiện câu hỏi thuộc kỹ năng: ${skillNameById(section.skill_id)}`;
+    `Chỉ hiện câu hỏi thuộc kỹ năng: ${skillNameById(section.skill_id)} · cấp độ: ${examLevel}`;
   document.getElementById('question-picker-list').innerHTML = '<div class="empty-state">Đang tải câu hỏi...</div>';
 
   document.getElementById('question-picker-overlay').style.display = 'block';
@@ -2465,7 +2468,7 @@ async function openQuestionPicker(subsectionId) {
     const headers = await sbAuthedHeaders();
 
     const [questionsRes, existingRes] = await Promise.all([
-      fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?skill_id=eq.${section.skill_id}&select=id,question_text,correct_answer,explanation,audio_url&order=created_at.desc`, { headers }),
+      fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?skill_id=eq.${section.skill_id}&jlpt_level=eq.${examLevel}&select=id,question_text,correct_answer,explanation,audio_url&order=created_at.desc`, { headers }),
       fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions?exam_subsection_id=eq.${subsectionId}&select=question_id`, { headers })
     ]);
 
