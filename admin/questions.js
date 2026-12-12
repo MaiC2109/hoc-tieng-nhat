@@ -1925,6 +1925,12 @@ function resetQuestionForm() {
   const form = document.getElementById('question-form');
   if (form) form.reset();
 
+  // Cấp độ mặc định = cấp độ đang lọc ở danh sách câu hỏi (hoặc N3 nếu "Tất cả cấp độ").
+  // Mode sửa/nhân bản sẽ ghi đè bằng cấp độ của câu gốc (populateQuestionFormFromRow).
+  fillLevelSelect(document.getElementById('question-level'), {
+    value: resolveFormLevel(document.getElementById('filter-question-level')?.value)
+  });
+
   document.getElementById('question-form-id').value = '';
   document.getElementById('question-form-passage-id').value = '';
   document.getElementById('question-form-error').textContent = '';
@@ -1970,6 +1976,8 @@ function resetQuestionForm() {
 // tự upload file mới, tránh 2 câu hỏi vô tình dùng chung 1 file audio.
 function populateQuestionFormFromRow(row, includeAudio) {
   document.getElementById('question-skill').value = row.skill_id ?? '';
+  // Thiếu/không hợp lệ -> N3 (khớp DEFAULT của cột jlpt_level)
+  document.getElementById('question-level').value = resolveFormLevel(row.jlpt_level);
   document.getElementById('question-type').value = row.question_type ?? 'multiple_choice';
   document.getElementById('question-text').innerHTML = row.question_text || '';
   document.getElementById('question-form-passage-id').value = row.passage_id ?? '';
@@ -2718,9 +2726,14 @@ function validateAndBuildQuestionPayload() {
   const questionHasTextOrImage = !!questionTextPlain || /<img\b/i.test(questionTextHtml);
   const explanation = document.getElementById('question-explanation').value.trim();
   const difficulty = document.getElementById('question-difficulty').value;
+  const jlptLevel = document.getElementById('question-level').value;
 
   if (!skillId) {
     errorEl.textContent = 'Vui lòng chọn Kỹ năng.';
+    return null;
+  }
+  if (!isValidJlptLevel(jlptLevel)) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ (N5–N1).';
     return null;
   }
   if (!questionHasTextOrImage) {
@@ -2784,6 +2797,7 @@ function validateAndBuildQuestionPayload() {
 
   return {
     skill_id: Number(skillId),
+    jlpt_level: normalizeJlptLevel(jlptLevel),
     question_type: questionType,
     question_text: questionTextHtml,
     audio_url: audioUrl,
@@ -2908,7 +2922,7 @@ async function submitQuestionForm(e) {
 }
 
 // Nút "Lưu & Tạo tiếp" — chỉ xuất hiện ở mode tạo mới. Lưu xong KHÔNG đóng
-// form: giữ nguyên Kỹ năng + Loại câu hỏi, xóa các field còn lại (nội dung,
+// form: giữ nguyên Kỹ năng + Cấp độ + Loại câu hỏi, xóa các field còn lại (nội dung,
 // đáp án, feedback, difficulty, audio), rồi focus lại vào ô nội dung để
 // giáo viên nhập ngay câu tiếp theo.
 async function handleSaveAndContinue() {
@@ -2926,14 +2940,16 @@ async function handleSaveAndContinue() {
     const { questionId } = await saveQuestionToSupabase(payload);
     await linkQuestionToExamIfSelected(questionId); // đọc dropdown đề/phần/dạng bài trước khi bị reset bên dưới
 
-    // Giữ nguyên Kỹ năng + Loại câu hỏi hiện tại (không reset 2 dropdown này)
+    // Giữ nguyên Kỹ năng + Cấp độ + Loại câu hỏi hiện tại (không reset các dropdown này)
     const keepSkillId = document.getElementById('question-skill').value;
     const keepType = document.getElementById('question-type').value;
+    const keepLevel = document.getElementById('question-level').value;
 
     resetQuestionForm();
 
     document.getElementById('question-skill').value = keepSkillId;
     document.getElementById('question-type').value = keepType;
+    document.getElementById('question-level').value = keepLevel; // giữ cấp độ vừa chọn
     toggleQuestionTypeFields();
     toggleQuestionPassageField();
 

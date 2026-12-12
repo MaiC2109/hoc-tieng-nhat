@@ -2595,7 +2595,7 @@ async function jumpToEditQuestion(questionId) {
     const headers = await sbAuthedHeaders();
     const res = await fetch(
       `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank?id=eq.${questionId}` +
-      `&select=id,skill_id,question_type,question_text,choices,correct_answer,audio_url,explanation,difficulty,passage_id,created_at,skills(name)`,
+      `&select=id,skill_id,question_type,question_text,choices,correct_answer,audio_url,explanation,difficulty,passage_id,jlpt_level,created_at,skills(name)`,
       { headers }
     );
     if (!res.ok) throw new Error(`Lỗi tải câu hỏi (HTTP ${res.status})`);
