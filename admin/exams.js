@@ -18,6 +18,7 @@ const examAdminState = {
   sectionCountByExam: {}, // { exam_id: số section } — dùng lại cho cột "Số section"
   filters: {
     search: '',
+    level: '',      // '' | 'N5'..'N1' (cột jlpt_level)
     examType: '',   // '' | 'full' | 'skill'
     skillId: '',     // '' | '<skill_id>'
     status: '',      // '' | 'published' | 'draft'
@@ -72,7 +73,7 @@ async function loadExamsSection() {
 async function loadExamAdminList() {
   const tbody = document.getElementById('exam-table-body');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state">Đang tải dữ liệu...</div></td></tr>';
+  tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Đang tải dữ liệu...</div></td></tr>';
 
   try {
     const headers = await sbAuthedHeaders();
@@ -81,7 +82,7 @@ async function loadExamAdminList() {
     // để đếm "Số section" theo từng đề ở phía client (số lượng đề thi ở quy
     // mô 1 giáo viên quản lý là nhỏ, chưa cần RPC/aggregate riêng).
     const [examsRes, sectionsRes] = await Promise.all([
-      fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,exam_type,pass_threshold_pct,retry_disabled,is_published,available_from,created_at&order=created_at.desc`, { headers }),
+      fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,exam_type,jlpt_level,pass_threshold_pct,retry_disabled,is_published,available_from,created_at&order=created_at.desc`, { headers }),
       fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_sections?select=exam_id,skill_id`, { headers })
     ]);
 
@@ -108,7 +109,7 @@ async function loadExamAdminList() {
     applyExamListFilters();
   } catch (err) {
     console.error('Lỗi tải danh sách đề thi:', err);
-    tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state">Có lỗi khi tải danh sách đề thi.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Có lỗi khi tải danh sách đề thi.</div></td></tr>';
   }
 }
 
@@ -170,6 +171,8 @@ function applyExamListFilters() {
   const f = examAdminState.filters;
   f.search = document.getElementById('exam-search-input')?.value.trim().toLowerCase() || '';
   f.examType = document.getElementById('exam-filter-type')?.value || '';
+  const levelRaw = document.getElementById('exam-filter-level')?.value || '';
+  f.level = isValidJlptLevel(levelRaw) ? normalizeJlptLevel(levelRaw) : '';
   f.status = document.getElementById('exam-filter-status')?.value || '';
   f.sortField = document.getElementById('exam-sort-field')?.value || 'created_at';
 
@@ -180,6 +183,9 @@ function applyExamListFilters() {
 
   if (f.search) {
     rows = rows.filter(exam => (exam.title || '').toLowerCase().includes(f.search));
+  }
+  if (f.level) {
+    rows = rows.filter(exam => exam.jlpt_level === f.level);
   }
   if (f.examType) {
     rows = rows.filter(exam => exam.exam_type === f.examType);
@@ -460,12 +466,20 @@ async function deleteDefaultRetryRule(ruleId) {
   }
 }
 
+// Chú thích "đề này hiển thị cho học viên cấp độ nào" (cạnh nhãn Published/Draft).
+function examLevelVisibilityText(exam) {
+  const lv = isValidJlptLevel(exam?.jlpt_level) ? normalizeJlptLevel(exam.jlpt_level) : ADMIN_DEFAULT_LEVEL;
+  return exam?.is_published
+    ? `Hiển thị cho học viên ${lv}`
+    : `Chưa công bố — sẽ hiển thị cho học viên ${lv}`;
+}
+
 function renderExamAdminTable(exams, sectionCountByExam) {
   const tbody = document.getElementById('exam-table-body');
   if (!tbody) return;
 
   if (!exams.length) {
-    tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state">Chưa có đề thi nào. Bấm "Tạo đề mới" để bắt đầu.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state">Chưa có đề thi nào. Bấm "Tạo đề mới" để bắt đầu.</div></td></tr>';
     return;
   }
 
@@ -473,10 +487,12 @@ function renderExamAdminTable(exams, sectionCountByExam) {
     <tr class="admin-clickable-row" data-exam-id="${escHtml(exam.id)}" onclick="openExamDetail('${escHtml(exam.id)}')">
       <td>${escHtml(exam.title)}</td>
       <td>${escHtml(exam.exam_type || '—')}</td>
+      <td>${levelBadgeHtml(exam.jlpt_level) || '—'}</td>
       <td>
         <span class="exam-status-badge ${exam.is_published ? 'is-published' : 'is-draft'}">
           ${exam.is_published ? 'Published' : 'Draft'}
         </span>
+        <div class="admin-hint-text" style="margin:2px 0 0; font-size:11px;">${escHtml(examLevelVisibilityText(exam))}</div>
       </td>
       <td style="text-align:center;">${sectionCountByExam[exam.id] || 0}</td>
       <td>${formatDateVN(exam.created_at)}</td>
@@ -606,10 +622,11 @@ function renderExamDetailHeader() {
   if (titleEl) titleEl.textContent = exam ? exam.title : 'Đề thi';
   if (subEl) {
     subEl.innerHTML = exam ? `
-      Loại: ${escHtml(exam.exam_type || '—')} · Ngưỡng đạt: ${exam.pass_threshold_pct}% ·
+      Loại: ${escHtml(exam.exam_type || '—')} · Cấp độ: ${levelBadgeHtml(exam.jlpt_level) || '—'} · Ngưỡng đạt: ${exam.pass_threshold_pct}% ·
       <span class="exam-status-badge ${exam.is_published ? 'is-published' : 'is-draft'}">
         ${exam.is_published ? 'Published' : 'Draft'}
       </span>
+      <span class="admin-hint-text" style="font-size:12px;">${escHtml(examLevelVisibilityText(exam))}</span>
       ${exam.retry_disabled ? '<span class="exam-status-badge" style="background:var(--ink-soft); color:#fff;">Không cần retry</span>' : ''}
     ` : '';
   }
@@ -2024,6 +2041,11 @@ function resetExamForm() {
   document.getElementById('exam-form-error').textContent = '';
   document.getElementById('exam-pass-threshold').value = 70;
   document.getElementById('exam-retry-disabled').checked = false;
+  // Cấp độ mặc định = bộ lọc cấp độ đang chọn ở danh sách đề (nếu hợp lệ), ngược lại N3.
+  fillLevelSelect(document.getElementById('exam-level'), {
+    value: resolveFormLevel(document.getElementById('exam-filter-level')?.value)
+  });
+  updateExamLevelPublishHint();
   const availableFromEl = document.getElementById('exam-available-from');
   if (availableFromEl) availableFromEl.value = '';
 
@@ -2115,8 +2137,20 @@ async function prefillExamFormSectionForSkillExam(examId) {
   }
 }
 
+// Dòng gợi ý dưới nút Draft/Publish, cập nhật theo ô Cấp độ.
+function updateExamLevelPublishHint() {
+  const hint = document.getElementById('exam-level-publish-hint');
+  if (!hint) return;
+  const lv = document.getElementById('exam-level')?.value;
+  hint.textContent = isValidJlptLevel(lv)
+    ? `Publish = hiển thị cho học viên cấp độ ${normalizeJlptLevel(lv)}.`
+    : '';
+}
+
 function populateExamFormFromRow(row) {
   document.getElementById('exam-title').value = row.title || '';
+  document.getElementById('exam-level').value = resolveFormLevel(row.jlpt_level);
+  updateExamLevelPublishHint();
   document.getElementById('exam-type').value = row.exam_type || 'full';
   document.getElementById('exam-pass-threshold').value = row.pass_threshold_pct ?? 70;
   document.getElementById('exam-retry-disabled').checked = row.retry_disabled === true;
@@ -2176,6 +2210,7 @@ async function submitExamForm(e) {
 
   const title = document.getElementById('exam-title').value.trim();
   const examType = document.getElementById('exam-type').value;
+  const jlptLevelRaw = document.getElementById('exam-level')?.value || '';
   const passThreshold = parseInt(document.getElementById('exam-pass-threshold').value, 10);
   const retryDisabled = document.getElementById('exam-retry-disabled').checked;
   // Input type="date" trả về '' khi để trống -> chuyển thành null để lưu
@@ -2191,6 +2226,11 @@ async function submitExamForm(e) {
     errorEl.textContent = 'Vui lòng nhập tên đề thi.';
     return;
   }
+  if (!isValidJlptLevel(jlptLevelRaw)) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ (N5–N1).';
+    return;
+  }
+  const jlptLevel = normalizeJlptLevel(jlptLevelRaw);
   if (examType !== 'full' && examType !== 'skill') {
     errorEl.textContent = 'Loại đề thi không hợp lệ.';
     return;
@@ -2213,13 +2253,33 @@ async function submitExamForm(e) {
     }
   }
 
+  const isEdit = examFormState.mode === 'edit' && examFormState.editingId !== null;
+
+  // Sửa đề và ĐỔI cấp độ: chặn nếu đề đã có câu hỏi (câu hỏi đã gắn theo cấp độ cũ
+  // sẽ lệch). Kiểm tra TRƯỚC khi lưu — không sửa gì nếu bị chặn.
+  if (isEdit) {
+    const oldRow = examAdminState.rows.find(r => r.id === examFormState.editingId);
+    const oldLevel = resolveFormLevel(oldRow?.jlpt_level);
+    if (oldLevel !== jlptLevel) {
+      try {
+        const questionIds = await fetchQuestionIdsForExam(examFormState.editingId);
+        if (questionIds.length > 0) {
+          errorEl.textContent = `Đề đã có ${questionIds.length} câu hỏi; không thể đổi cấp độ. Hãy tạo đề mới ở cấp độ mong muốn.`;
+          return;
+        }
+      } catch (checkErr) {
+        console.error('Lỗi kiểm tra câu hỏi của đề trước khi đổi cấp độ:', checkErr);
+        errorEl.textContent = 'Không kiểm tra được số câu hỏi của đề nên chưa thể đổi cấp độ. Vui lòng thử lại.';
+        return;
+      }
+    }
+  }
+
   draftBtn.disabled = true;
   publishBtn.disabled = true;
   const clickedBtn = e.submitter;
   const originalText = clickedBtn.innerHTML;
   clickedBtn.innerHTML = 'Đang lưu...';
-
-  const isEdit = examFormState.mode === 'edit' && examFormState.editingId !== null;
 
   try {
     const headers = await sbAuthedHeaders({ 'Prefer': 'return=representation' });
@@ -2227,6 +2287,7 @@ async function submitExamForm(e) {
     const payload = {
       title,
       exam_type: examType,
+      jlpt_level: jlptLevel,
       pass_threshold_pct: passThreshold,
       retry_disabled: retryDisabled,
       is_published: isPublished,
@@ -2619,6 +2680,9 @@ function initExamFormControls() {
   document.getElementById('exam-form-overlay')?.addEventListener('click', closeExamForm);
   document.getElementById('exam-form')?.addEventListener('submit', submitExamForm);
   document.getElementById('exam-type')?.addEventListener('change', onExamTypeChangeInForm);
+  document.getElementById('exam-level')?.addEventListener('change', updateExamLevelPublishHint);
+  // Ô lọc cấp độ ở danh sách (mặc định "Tất cả cấp độ"); onchange đã gắn sẵn trong exams.html
+  fillLevelSelect(document.getElementById('exam-filter-level'), { includeAll: true, value: '' });
 
   document.getElementById('exam-detail-back-btn')?.addEventListener('click', () => {
     showExamListView();
