@@ -354,11 +354,11 @@
             <div class="admin-vocab-toolbar">
               <div class="admin-filter-group">
                 <input type="text" id="question-search-input" class="admin-select" placeholder="🔍 Tìm theo nội dung câu hỏi..." style="min-width:260px;" />
-                <select id="filter-question-skill" class="admin-select">
-                  <option value="">Tất cả kỹ năng</option>
-                </select>
                 <select id="filter-question-level" class="admin-select">
                   <option value="">Tất cả cấp độ</option>
+                </select>
+                <select id="filter-question-skill" class="admin-select">
+                  <option value="">Tất cả kỹ năng</option>
                 </select>
                 <select id="filter-question-exam" class="admin-select">
                   <option value="">Tất cả đề thi</option>
@@ -531,14 +531,14 @@
 
         <div class="admin-form-row">
           <div class="admin-form-group">
+            <label for="question-level">Cấp độ</label>
+            <select id="question-level" required></select>
+          </div>
+          <div class="admin-form-group">
             <label for="question-skill">Kỹ năng</label>
             <select id="question-skill" required>
               <option value="">— Chọn kỹ năng —</option>
             </select>
-          </div>
-          <div class="admin-form-group">
-            <label for="question-level">Cấp độ</label>
-            <select id="question-level" required></select>
           </div>
           <div class="admin-form-group">
             <label for="question-type">Loại câu hỏi</label>
