@@ -295,7 +295,11 @@
                 <div class="student-progress-name" id="sp-student-name">—</div>
                 <div class="student-progress-level" id="sp-student-level">—</div>
               </div>
-              <button type="button" class="btn btn-outline" id="sp-change-level-btn" disabled>Chuyển cấp độ</button>
+              <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                <label for="sp-level-view-select" class="admin-hint-text" style="margin:0;">Xem theo cấp độ</label>
+                <select id="sp-level-view-select" class="admin-select"></select>
+                <button type="button" class="btn btn-outline" id="sp-change-level-btn" disabled>Chuyển cấp độ</button>
+              </div>
             </div>
 
             <div class="student-progress-stats-grid">

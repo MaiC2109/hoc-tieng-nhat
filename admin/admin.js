@@ -1690,10 +1690,25 @@ async function loadStudentAdminList() {
     // Tổng số từ vựng — dùng làm mẫu số mặc định (định nghĩa "đã học" hiện
     // tại giống module Vocab: 1 dòng trong vocab_srs_progress = đã học/ôn
     // ít nhất 1 lần, không phân biệt theo cấp độ ở view danh sách này).
+    // Cột % Vocab: mỗi học viên tính theo cấp độ HIỆN TẠI của họ (jlpt_level);
+    // học viên chưa có level -> như cũ (đếm toàn bộ vocab_srs_progress / tổng vocab).
+    // Mẫu số cache theo level (Map) để mỗi cấp độ chỉ đếm 1 lần.
     const totalVocab = await fetchTableCount(ADMIN_CONFIG.vocabTable) || 0;
+    const totalByLevel = new Map();
+    const getTotalForLevel = async (lv) => {
+      if (!lv) return totalVocab;
+      if (!totalByLevel.has(lv)) totalByLevel.set(lv, countVocabByLevel(lv));
+      return totalByLevel.get(lv);
+    };
     await Promise.all(flatRows.map(async (r) => {
       try {
-        r._learnedCount = await countStudentLearnedVocab(r.id);
+        const lv = isValidJlptLevel(r.jlpt_level) ? normalizeJlptLevel(r.jlpt_level) : null;
+        const [learned, total] = await Promise.all([
+          countStudentLearnedVocab(r.id, lv),
+          getTotalForLevel(lv)
+        ]);
+        r._learnedCount = learned;
+        r._totalVocab = total;
       } catch (err) {
         console.error(`Lỗi đếm vocab đã học cho học viên ${r.id}:`, err);
         r._learnedCount = null;
@@ -1714,25 +1729,35 @@ async function loadStudentAdminList() {
 // nhất 1 lần — unique(user_id, vocab_id) nên không đếm trùng). Đây là
 // định nghĩa "đã học" mà module Vocab hiện tại đang dùng (srMarkWordsAsLearned
 // ghi 1 dòng ngay khi từ được đưa vào phiên Flashcard đầu tiên).
-async function countStudentLearnedVocab(userId) {
-  const { count, error } = await supabaseClient
+// level (N5..N1) có giá trị -> chỉ đếm các từ thuộc cấp độ đó, lọc theo
+// vocabulary.jlpt_level bằng embed inner join của PostgREST. Cần quan hệ
+// (FK) vocab_srs_progress.vocab_id -> vocabulary.id; nếu thiếu sẽ lỗi PGRST200.
+async function countStudentLearnedVocab(userId, level = null) {
+  const useLevel = isValidJlptLevel(level);
+  let query = supabaseClient
     .from(ADMIN_CONFIG.srsProgressTable)
-    .select('id', { count: 'exact', head: true })
+    .select(useLevel ? 'id, vocabulary!inner(jlpt_level)' : 'id', { count: 'exact', head: true })
     .eq('user_id', userId);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
 
+  const { count, error } = await query;
   if (error) throw error;
   return count || 0;
 }
 
-// Đếm số từ đã đến hạn ôn hôm nay (due_date <= hôm nay) cho 1 học viên.
-async function countStudentDueToday(userId) {
+// Đếm số từ đã đến hạn ôn hôm nay (due_date <= hôm nay) cho 1 học viên;
+// level có giá trị -> chỉ tính từ thuộc cấp độ đó (cùng quy tắc embed ở trên).
+async function countStudentDueToday(userId, level = null) {
+  const useLevel = isValidJlptLevel(level);
   const today = new Date().toISOString().split('T')[0];
-  const { count, error } = await supabaseClient
+  let query = supabaseClient
     .from(ADMIN_CONFIG.srsProgressTable)
-    .select('id', { count: 'exact', head: true })
+    .select(useLevel ? 'id, vocabulary!inner(jlpt_level)' : 'id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .lte('due_date', today);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
 
+  const { count, error } = await query;
   if (error) throw error;
   return count || 0;
 }
@@ -1748,7 +1773,7 @@ async function countVocabByLevel(jlptLevel) {
     const { count, error } = await supabaseClient
       .from(ADMIN_CONFIG.vocabTable)
       .select('id', { count: 'exact', head: true })
-      .eq('level', jlptLevel);
+      .eq('jlpt_level', jlptLevel);
 
     if (error) throw error;
     return count || 0;
@@ -1772,10 +1797,9 @@ function renderStudentAdminTable(rows) {
     return;
   }
 
-  const total = studentAdminState._totalVocab || 0;
-
   tbody.innerHTML = filtered.map(r => {
     const learned = r._learnedCount;
+    const total = (r._totalVocab !== undefined ? r._totalVocab : studentAdminState._totalVocab) || 0;
     const pct = (learned !== null && total > 0) ? Math.round((learned / total) * 100) : 0;
     const pctLabel = learned !== null ? `${pct}%` : '—';
     const activeClass = r.id === studentAdminState.activeStudentId ? 'active-row' : '';
@@ -1819,41 +1843,68 @@ async function selectStudentRow(userId) {
 
   document.getElementById('sp-student-name').textContent = row.full_name || '(chưa có tên)';
   document.getElementById('sp-student-level').textContent = row.jlpt_level ? `Level ${row.jlpt_level}` : 'Chưa có level';
+
+  // Bộ chọn "Xem theo cấp độ": mặc định = cấp độ hiện tại của học viên (trống -> N3).
+  const viewLevel = resolveFormLevel(row.jlpt_level);
+  fillLevelSelect(document.getElementById('sp-level-view-select'), { value: viewLevel });
+
+  view.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  await refreshStudentProgress(userId, viewLevel);
+}
+
+// Tải số liệu tiến độ + kết quả quiz của 1 học viên theo cấp độ đang xem.
+// Dùng seq để bỏ qua kết quả cũ khi admin đổi học viên/cấp độ nhanh.
+async function refreshStudentProgress(userId, level) {
+  const seq = (studentAdminState.detailSeq = (studentAdminState.detailSeq || 0) + 1);
+  const isStale = () => seq !== studentAdminState.detailSeq;
+
   document.getElementById('sp-vocab-fraction').textContent = 'Đang tải...';
   document.getElementById('sp-vocab-progress-fill').style.width = '0%';
   document.getElementById('sp-due-today').textContent = '—';
   const quizResultsEl = document.getElementById('sp-quiz-results');
   if (quizResultsEl) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">Đang tải...</div>`;
 
-  view.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
   try {
-    await loadStudentDetail(userId, true, row.jlpt_level);
+    await loadStudentDetail(userId, true, level, isStale);
   } catch (err) {
     console.error('Lỗi tải chi tiết học viên:', err);
-    document.getElementById('sp-vocab-fraction').textContent = '❌ Lỗi tải dữ liệu';
+    if (!isStale()) document.getElementById('sp-vocab-fraction').textContent = '❌ Lỗi tải dữ liệu';
   }
 
   // Tách try/catch riêng — lỗi tải kết quả quiz không được làm hỏng phần
   // đã tải thành công ở trên.
   try {
-    await loadStudentQuizResults(userId);
+    await loadStudentQuizResults(userId, level, isStale);
   } catch (err) {
     console.error('Lỗi tải kết quả quiz học viên:', err);
-    if (quizResultsEl) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">❌ Không tải được kết quả quiz.</div>`;
+    if (quizResultsEl && !isStale()) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">❌ Không tải được kết quả quiz.</div>`;
   }
+}
+
+// Tính lại % Vocab (cột danh sách) của 1 học viên theo cấp độ hiện tại của họ.
+async function refreshStudentRowProgress(row) {
+  const lv = isValidJlptLevel(row.jlpt_level) ? normalizeJlptLevel(row.jlpt_level) : null;
+  const [learned, total] = await Promise.all([
+    countStudentLearnedVocab(row.id, lv),
+    lv ? countVocabByLevel(lv) : fetchTableCount(ADMIN_CONFIG.vocabTable)
+  ]);
+  row._learnedCount = learned;
+  row._totalVocab = total || 0;
 }
 
 // Dùng chung cho Admin xem (isAdminView=true mặc định, ghi vào #sp-*) và
 // Dashboard học viên tự xem (Prompt 3.3 gọi loadStudentDetail(userId) với
 // isAdminView=false hoặc bỏ qua render DOM #sp-*, tự xử lý UI riêng).
-async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null) {
+async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null, isStale = null) {
   const totalVocab = await countVocabByLevel(jlptLevel);
 
   const [learnedCount, dueToday] = await Promise.all([
-    countStudentLearnedVocab(userId),
-    countStudentDueToday(userId)
+    countStudentLearnedVocab(userId, jlptLevel),
+    countStudentDueToday(userId, jlptLevel)
   ]);
+
+  if (isStale && isStale()) return null;
 
   if (isAdminView) {
     const pct = totalVocab > 0 ? Math.round((learnedCount / totalVocab) * 100) : 0;
@@ -1879,17 +1930,24 @@ async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null) {
 // Dùng supabaseClient.from(...) (JWT session admin) thay vì fetch + sbHeaders()
 // anon key trần, vì quiz_attempts có RLS theo user_id — giống pattern
 // countStudentLearnedVocab()/countStudentDueToday() ở trên.
-async function loadStudentQuizResults(userId) {
+async function loadStudentQuizResults(userId, level = null, isStale = null) {
   const container = document.getElementById('sp-quiz-results');
   if (!container) return;
 
-  const { data: rows, error } = await supabaseClient
+  // level có giá trị -> embed inner join, chỉ lấy câu quiz của từ thuộc cấp độ đó
+  // (các dòng của từ đã bị xóa không có level nên không xuất hiện ở chế độ lọc).
+  const useLevel = isValidJlptLevel(level);
+  let query = supabaseClient
     .from('quiz_attempts')
-    .select('is_correct, answered_at, vocabulary(unit, part)')
-    .eq('user_id', userId)
-    .order('answered_at', { ascending: false });
+    .select(useLevel
+      ? 'is_correct, answered_at, vocabulary!inner(unit, part, jlpt_level)'
+      : 'is_correct, answered_at, vocabulary(unit, part)')
+    .eq('user_id', userId);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
+  const { data: rows, error } = await query.order('answered_at', { ascending: false });
 
   if (error) throw error;
+  if (isStale && isStale()) return;
 
   if (!rows || rows.length === 0) {
     container.innerHTML = `<div class="empty-state" style="padding:20px 0;">Học viên chưa làm bài Quiz nào.</div>`;
@@ -2044,6 +2102,12 @@ function initStudentFormControls() {
     value: ''
   });
 
+  // Admin đổi cấp độ XEM tiến độ (không đổi jlpt_level của học viên).
+  document.getElementById('sp-level-view-select')?.addEventListener('change', (e) => {
+    const id = studentAdminState.activeStudentId;
+    if (id && isValidJlptLevel(e.target.value)) refreshStudentProgress(id, e.target.value);
+  });
+
   document.getElementById('sp-change-level-btn')?.addEventListener('click', () => {
     if (studentAdminState.activeStudentId) changeStudentLevel(studentAdminState.activeStudentId);
   });
@@ -2138,6 +2202,7 @@ async function changeStudentLevel(userId) {
     row.jlpt_level = newLevel;
     const levelEl = document.getElementById('sp-student-level');
     if (levelEl) levelEl.textContent = `Level ${newLevel}`;
+    try { await refreshStudentRowProgress(row); } catch (e) { console.error('Lỗi tính lại % Vocab:', e); }
     renderStudentAdminTable(studentAdminState.currentRows);
 
     // Tải lại chi tiết theo cấp độ mới (Bước 11 sẽ nối thêm số liệu theo cấp độ).
