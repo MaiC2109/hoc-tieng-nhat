@@ -6,10 +6,11 @@
 //  ADMIN_CONFIG, sbAuthedHeaders, escHtml, formatDateVN, currentAdmin —
 //  KHÔNG tạo Supabase client mới).
 //
-//  BƯỚC HIỆN TẠI: chỉ danh sách attempts (tên học viên, tên đề,
-//  attempt_number, status, điểm, ngày nộp) + filter theo đề thi/học viên.
-//  CHƯA làm: xem chi tiết từng câu trả lời của 1 attempt (drill-down) —
-//  sẽ join attempt_answers -> question_bank ở bước sau.
+//  Gồm: danh sách attempts (tên học viên, tên đề + badge cấp độ,
+//  attempt_number, status, điểm, ngày nộp) với filter cấp độ của đề /
+//  đề thi / học viên / kỹ năng / trạng thái / ngày, và màn chi tiết từng
+//  câu trả lời của 1 attempt (attempt_answers -> question_bank).
+//  Lọc cấp độ làm ở client theo exams.jlpt_level (embed trong exam_attempts).
 // ============================================================
 
 let resultsFragmentLoaded = false;

@@ -1687,9 +1687,9 @@ async function loadStudentAdminList() {
 
     studentAdminState.currentRows = flatRows;
 
-    // Tổng số từ vựng — dùng làm mẫu số mặc định (định nghĩa "đã học" hiện
-    // tại giống module Vocab: 1 dòng trong vocab_srs_progress = đã học/ôn
-    // ít nhất 1 lần, không phân biệt theo cấp độ ở view danh sách này).
+    // Tổng toàn bộ vocab — chỉ làm mẫu số cho học viên CHƯA có level. "Đã học"
+    // giống module Vocab: 1 dòng trong vocab_srs_progress = đã học/ôn ít nhất
+    // 1 lần; học viên có level thì chỉ đếm từ thuộc cấp độ hiện tại của họ.
     // Cột % Vocab: mỗi học viên tính theo cấp độ HIỆN TẠI của họ (jlpt_level);
     // học viên chưa có level -> như cũ (đếm toàn bộ vocab_srs_progress / tổng vocab).
     // Mẫu số cache theo level (Map) để mỗi cấp độ chỉ đếm 1 lần.
@@ -1762,10 +1762,10 @@ async function countStudentDueToday(userId, level = null) {
   return count || 0;
 }
 
-// Tổng số từ vựng theo đúng cấp độ (jlpt_level) học viên đang học — dùng
-// làm mẫu số ở khu vực Chi tiết học viên, khác với tổng toàn bộ vocab dùng
-// ở bảng danh sách. Nếu học viên chưa có level hoặc bảng vocabulary chưa có
-// cột level, fallback về tổng toàn bộ vocab.
+// Tổng số từ vựng của MỘT cấp độ (vocabulary.jlpt_level) — mẫu số cho cột
+// % Vocab ở danh sách (cấp độ hiện tại của từng học viên) và cho khu vực
+// Chi tiết học viên (cấp độ đang xem). level rỗng -> tổng toàn bộ vocab;
+// lỗi truy vấn -> cũng fallback về tổng toàn bộ vocab.
 async function countVocabByLevel(jlptLevel) {
   if (!jlptLevel) return await fetchTableCount(ADMIN_CONFIG.vocabTable) || 0;
 
