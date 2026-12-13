@@ -295,6 +295,7 @@
                 <div class="student-progress-name" id="sp-student-name">—</div>
                 <div class="student-progress-level" id="sp-student-level">—</div>
               </div>
+              <button type="button" class="btn btn-outline" id="sp-change-level-btn" disabled>Chuyển cấp độ</button>
             </div>
 
             <div class="student-progress-stats-grid">
@@ -1220,14 +1221,10 @@
         </div>
 
         <div class="admin-form-group">
-          <label for="student-level">JLPT Level</label>
+          <label for="student-level">Cấp độ JLPT</label>
+          <!-- Options được đổ bằng fillLevelSelect() trong initStudentFormControls (giữ "— Chọn Level —" value="") -->
           <select id="student-level" required>
             <option value="">— Chọn Level —</option>
-            <option value="N5">N5</option>
-            <option value="N4">N4</option>
-            <option value="N3">N3</option>
-            <option value="N2">N2</option>
-            <option value="N1">N1</option>
           </select>
         </div>
 

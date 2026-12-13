@@ -1814,6 +1814,9 @@ async function selectStudentRow(userId) {
   const view = document.getElementById('student-progress-view');
   if (view) view.style.display = 'block';
 
+  const changeLevelBtn = document.getElementById('sp-change-level-btn');
+  if (changeLevelBtn) changeLevelBtn.disabled = false;
+
   document.getElementById('sp-student-name').textContent = row.full_name || '(chưa có tên)';
   document.getElementById('sp-student-level').textContent = row.jlpt_level ? `Level ${row.jlpt_level}` : 'Chưa có level';
   document.getElementById('sp-vocab-fraction').textContent = 'Đang tải...';
@@ -2033,6 +2036,118 @@ function initStudentFormControls() {
   document.getElementById('student-form-cancel-btn')?.addEventListener('click', closeStudentForm);
   document.getElementById('student-form-overlay')?.addEventListener('click', closeStudentForm);
   document.getElementById('student-form')?.addEventListener('submit', submitStudentInfo);
+
+  // Đổ options N5..N1; giữ option rỗng "— Chọn Level —" (value "") vì trường bắt buộc.
+  fillLevelSelect(document.getElementById('student-level'), {
+    includeAll: true,
+    allLabel: '— Chọn Level —',
+    value: ''
+  });
+
+  document.getElementById('sp-change-level-btn')?.addEventListener('click', () => {
+    if (studentAdminState.activeStudentId) changeStudentLevel(studentAdminState.activeStudentId);
+  });
+}
+
+// Hộp thoại nhỏ chọn cấp độ MỚI (tạo động, tái dùng class .admin-overlay).
+// Trả về Promise<string|null>: cấp độ được chọn, hoặc null nếu hủy.
+function promptStudentNewLevel(studentName, currentLevel) {
+  return new Promise((resolve) => {
+    const choices = JLPT_LEVELS.filter((lv) => lv !== currentLevel);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'admin-overlay';
+    overlay.style.display = 'flex';
+    overlay.style.alignItems = 'center';
+    overlay.style.justifyContent = 'center';
+    overlay.style.zIndex = '1000';
+
+    const box = document.createElement('div');
+    box.className = 'admin-panel-card';
+    box.style.cssText = 'background:#fff; padding:20px; border-radius:10px; min-width:300px; max-width:90vw; box-shadow:0 10px 30px rgba(0,0,0,.25);';
+    box.innerHTML = `
+      <h3 style="margin:0 0 6px;">Chuyển cấp độ</h3>
+      <p class="admin-hint-text" style="margin:0 0 12px;">
+        ${escHtml(studentName || '(chưa có tên)')} — hiện tại: <strong>${escHtml(currentLevel || 'chưa có')}</strong>
+      </p>
+      <div class="admin-form-group">
+        <label for="change-level-select">Cấp độ mới</label>
+        <select id="change-level-select">
+          ${choices.map((lv) => `<option value="${escHtml(lv)}">${escHtml(lv)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="admin-form-actions">
+        <button type="button" class="btn btn-outline" data-act="cancel">Hủy</button>
+        <button type="button" class="btn btn-primary" data-act="ok">Tiếp tục</button>
+      </div>
+    `;
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    const finish = (val) => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      resolve(val);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') finish(null); };
+    document.addEventListener('keydown', onKey);
+
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) finish(null); });
+    box.querySelector('[data-act="cancel"]').addEventListener('click', () => finish(null));
+    box.querySelector('[data-act="ok"]').addEventListener('click', () => {
+      finish(box.querySelector('#change-level-select').value || null);
+    });
+  });
+}
+
+// Chuyển cấp độ học viên (lên hoặc xuống). Chỉ UPDATE profiles.jlpt_level;
+// không ghi thời điểm chuyển, không đụng bảng khác.
+async function changeStudentLevel(userId) {
+  const row = studentAdminState.currentRows.find(r => r.id === userId);
+  if (!row) return;
+
+  const oldLevel = row.jlpt_level || '';
+  const name = row.full_name || '(chưa có tên)';
+
+  const newLevel = await promptStudentNewLevel(name, oldLevel);
+  if (!newLevel || !isValidJlptLevel(newLevel) || newLevel === oldLevel) return;
+
+  const ok = confirm(
+    `Chuyển ${name} từ ${oldLevel || 'chưa có cấp độ'} sang ${newLevel}? ` +
+    `Nội dung và nhắc của cấp độ cũ sẽ bị ẩn với học viên; KHÔNG mất dữ liệu học/kết quả ` +
+    `và có thể chuyển lại bất cứ lúc nào.`
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('sp-change-level-btn');
+  if (btn) btn.disabled = true;
+
+  try {
+    const { data, error } = await supabaseClient
+      .from(ADMIN_CONFIG.profilesTable)
+      .update({ jlpt_level: newLevel })
+      .eq('id', userId)
+      .select();
+
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      alert('Không chuyển được cấp độ: không có dòng nào được cập nhật (có thể thiếu quyền hoặc tài khoản không tồn tại). Cấp độ giữ nguyên.');
+      return;
+    }
+
+    row.jlpt_level = newLevel;
+    const levelEl = document.getElementById('sp-student-level');
+    if (levelEl) levelEl.textContent = `Level ${newLevel}`;
+    renderStudentAdminTable(studentAdminState.currentRows);
+
+    // Tải lại chi tiết theo cấp độ mới (Bước 11 sẽ nối thêm số liệu theo cấp độ).
+    await selectStudentRow(userId);
+  } catch (err) {
+    console.error('Lỗi chuyển cấp độ học viên:', err);
+    alert('Có lỗi khi chuyển cấp độ. Cấp độ giữ nguyên, vui lòng thử lại.');
+  } finally {
+    if (btn) btn.disabled = !studentAdminState.activeStudentId;
+  }
 }
 
 // ============================================================
