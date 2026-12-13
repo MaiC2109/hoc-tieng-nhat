@@ -15,11 +15,12 @@
 let resultsFragmentLoaded = false;
 const resultAdminState = {
   rows: [],           // toàn bộ attempts đã load cho bộ filter server-side hiện tại (exam/student/status/ngày)
-  examOptions: [],     // [{id, title}]
+  examOptions: [],     // [{id, title, exam_type, jlpt_level}]
   studentOptions: [],  // [{id, full_name}]
   examTypeByExamId: {}, // { exam_id: 'full' | 'skill' }
   skillIdByExam: {},    // { exam_id: skill_id } — chỉ có với đề loại 'skill'
   filters: {
+    level: '',          // '' | N5..N1 — cấp độ của đề thi (lọc client-side)
     skill: '',          // '' | 'full' | skill_id (string)
     sortField: 'submitted_at', // 'submitted_at' | 'score'
     sortDirection: 'desc'
@@ -59,6 +60,20 @@ async function loadResultsSection() {
 }
 
 // ── Đổ dữ liệu 2 dropdown filter: Đề thi + Học viên ─────────────────────
+// Dựng lại options #filter-result-exam: chỉ gồm đề thuộc cấp độ đang chọn
+// (không chọn cấp độ -> tất cả đề). Luôn đặt đề về "Tất cả đề thi".
+function renderResultExamOptions() {
+  const examSelect = document.getElementById('filter-result-exam');
+  if (!examSelect) return;
+  const level = document.getElementById('filter-result-level')?.value || '';
+  const exams = level
+    ? resultAdminState.examOptions.filter(e => e.jlpt_level === level)
+    : resultAdminState.examOptions;
+  examSelect.innerHTML = '<option value="">Tất cả đề thi</option>' +
+    exams.map(e => `<option value="${e.id}">${escHtml(e.title)}</option>`).join('');
+  examSelect.value = '';
+}
+
 async function populateResultFilterDropdowns() {
   const examSelect = document.getElementById('filter-result-exam');
   const studentSelect = document.getElementById('filter-result-student');
@@ -67,7 +82,7 @@ async function populateResultFilterDropdowns() {
 
   try {
     const [examsRes, profilesRes, sectionsRes, skills] = await Promise.all([
-      supabaseClient.from('exams').select('id, title, exam_type').order('title', { ascending: true }),
+      supabaseClient.from('exams').select('id, title, exam_type, jlpt_level').order('title', { ascending: true }),
       supabaseClient.from(ADMIN_CONFIG.profilesTable).select('id, full_name').order('full_name', { ascending: true }),
       supabaseClient.from('exam_sections').select('exam_id, skill_id'),
       fetchSkillsList()
@@ -92,8 +107,8 @@ async function populateResultFilterDropdowns() {
     });
     resultAdminState.skillIdByExam = skillIdByExam;
 
-    examSelect.innerHTML = '<option value="">Tất cả đề thi</option>' +
-      resultAdminState.examOptions.map(e => `<option value="${e.id}">${escHtml(e.title)}</option>`).join('');
+    fillLevelSelect(document.getElementById('filter-result-level'), { includeAll: true });
+    renderResultExamOptions();
 
     studentSelect.innerHTML = '<option value="">Tất cả học viên</option>' +
       resultAdminState.studentOptions.map(s => `<option value="${s.id}">${escHtml(s.full_name || '(chưa có tên)')}</option>`).join('');
@@ -120,6 +135,7 @@ async function loadResultAdminList() {
   const dateFrom = document.getElementById('filter-result-date-from')?.value || '';
   const dateTo = document.getElementById('filter-result-date-to')?.value || '';
   resultAdminState.filters.skill = document.getElementById('filter-result-skill')?.value || '';
+  resultAdminState.filters.level = document.getElementById('filter-result-level')?.value || '';
 
   try {
     const headers = await sbAuthedHeaders();
@@ -132,7 +148,7 @@ async function loadResultAdminList() {
     // Không order ở query nữa — sort giờ làm hoàn toàn phía client (xem
     // applyResultSort()) để hỗ trợ sort theo Điểm lẫn đảo chiều linh hoạt.
     let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_attempts` +
-      `?select=id,exam_id,user_id,attempt_number,status,total_score,total_possible,submitted_at,next_retry_date,exams(title)`;
+      `?select=id,exam_id,user_id,attempt_number,status,total_score,total_possible,submitted_at,next_retry_date,exams(title,jlpt_level)`;
 
     if (examId) url += `&exam_id=eq.${examId}`;
     if (studentId) url += `&user_id=eq.${studentId}`;
@@ -146,6 +162,13 @@ async function loadResultAdminList() {
     if (!res.ok) throw new Error(`Lỗi tải danh sách kết quả thi (HTTP ${res.status})`);
 
     let rows = await res.json();
+
+    // Filter theo cấp độ của đề — client-side (embed exams(jlpt_level)).
+    // Attempt của đề đã bị xóa không có cấp độ nên bị loại khi đang lọc.
+    const levelFilter = resultAdminState.filters.level;
+    if (levelFilter) {
+      rows = rows.filter(r => r.exams?.jlpt_level === levelFilter);
+    }
 
     // Filter theo Kỹ năng — làm phía client vì cần join qua exam_sections
     // (skillIdByExam đã tính sẵn ở populateResultFilterDropdowns()).
@@ -252,7 +275,7 @@ function renderResultAdminTable(rows) {
     return `
       <tr class="student-row" onclick="openResultDetail('${r.id}')">
         <td>${escHtml(studentName)}</td>
-        <td>${escHtml(examTitle)}</td>
+        <td>${escHtml(examTitle)} ${levelBadgeHtml(r.exams?.jlpt_level)}</td>
         <td style="text-align:center;">${escHtml(r.attempt_number)}</td>
         <td><span class="exam-status-badge ${cls}">${escHtml(label)}</span></td>
         <td style="text-align:center;">${escHtml(scoreText)}</td>
@@ -264,6 +287,7 @@ function renderResultAdminTable(rows) {
 }
 
 function initResultFilterControls() {
+  const levelSelect = document.getElementById('filter-result-level');
   const examSelect = document.getElementById('filter-result-exam');
   const studentSelect = document.getElementById('filter-result-student');
   const skillSelect = document.getElementById('filter-result-skill');
@@ -273,6 +297,13 @@ function initResultFilterControls() {
   const sortFieldSelect = document.getElementById('result-sort-field');
   const sortDirectionBtn = document.getElementById('result-sort-direction-btn');
 
+  // Đổi cấp độ -> dựng lại danh sách đề (đề về "Tất cả") rồi tải lại.
+  if (levelSelect) {
+    levelSelect.addEventListener('change', () => {
+      renderResultExamOptions();
+      loadResultAdminList();
+    });
+  }
   if (examSelect) examSelect.addEventListener('change', loadResultAdminList);
   if (studentSelect) studentSelect.addEventListener('change', loadResultAdminList);
   if (skillSelect) skillSelect.addEventListener('change', loadResultAdminList);
