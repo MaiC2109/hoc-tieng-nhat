@@ -724,26 +724,46 @@ function startUI() {
     state.activeUnit = units[0];
     renderUnitTabs(units);
     renderUnitContent();
-    updateGlobalProgress();
-    updateReviewBadge(); // hiện số từ cần ôn hôm nay (Spaced Repetition), an toàn nếu badge chưa có trong HTML
-    switchMainSection('vocab'); // panel mặc định khi mở app — thay cho class "active" viết cứng trong HTML
-    renderDebugPanel(); // chỉ hiện khi URL có ?debug=sr, không ảnh hưởng học viên bình thường
-
-    // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
-    if (state.currentUser) {
-      updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
-      loadStreakData(state.currentUser.id);
-      // Đẩy 1 lần dữ liệu SRS cũ (đã có sẵn trong localStorage từ trước khi
-      // có tính năng sync) lên Supabase — best-effort, không chặn UI, tự
-      // đánh dấu đã chạy qua SR_SYNCED_FLAG_KEY nên chỉ thực sự gọi Supabase
-      // ở lần mở app đầu tiên sau khi tính năng này được triển khai.
-      srBackfillLocalToSupabase(state.currentUser.id);
+  } else {
+    // Cấp độ hiện tại chưa có từ vựng: hiện màn trống thay vì để treo màn hình tải.
+    state.activeUnit = null;
+    const tabsBar = document.getElementById('unit-tabs-bar');
+    if (tabsBar) tabsBar.innerHTML = '';
+    const wrap = document.getElementById('unit-content-wrap');
+    if (wrap) {
+      wrap.innerHTML = `
+        <div class="empty-state" style="text-align:center; padding:60px 20px;">
+          <div style="font-size:40px; margin-bottom:10px;">📚</div>
+          <div style="font-weight:600; color:var(--ink);">Chưa có từ vựng cho cấp độ ${escapeHtmlSafe(getCurrentLevel())}.</div>
+        </div>
+      `;
     }
-
-    // Ẩn loading nếu bạn có dùng overlay
-    const overlay = document.getElementById('loading-overlay');
-    if (overlay) overlay.style.display = 'none';
   }
+
+  updateGlobalProgress();
+  updateReviewBadge(); // hiện số từ cần ôn hôm nay (Spaced Repetition), an toàn nếu badge chưa có trong HTML
+  switchMainSection('vocab'); // panel mặc định khi mở app — thay cho class "active" viết cứng trong HTML
+  renderDebugPanel(); // chỉ hiện khi URL có ?debug=sr, không ảnh hưởng học viên bình thường
+
+  // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
+  if (state.currentUser) {
+    updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
+    loadStreakData(state.currentUser.id);
+    // Đẩy 1 lần dữ liệu SRS cũ (đã có sẵn trong localStorage từ trước khi
+    // có tính năng sync) lên Supabase — best-effort, không chặn UI, tự
+    // đánh dấu đã chạy qua SR_SYNCED_FLAG_KEY nên chỉ thực sự gọi Supabase
+    // ở lần mở app đầu tiên sau khi tính năng này được triển khai.
+    srBackfillLocalToSupabase(state.currentUser.id);
+  }
+
+  // Luôn ẩn loading overlay (kể cả khi cấp độ chưa có từ vựng)
+  const overlay = document.getElementById('loading-overlay');
+  if (overlay) overlay.style.display = 'none';
+}
+
+// Escape tối thiểu cho chuỗi chèn vào innerHTML (dùng cho tên cấp độ).
+function escapeHtmlSafe(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // ============================================================
@@ -1865,17 +1885,18 @@ function refreshBadgeOnAccordion(partKey, score, total) {
 function updateGlobalProgress() {
   const el = document.getElementById('global-progress');
   if (!el || typeof vocabularyData === 'undefined') return;
+  // Chỉ đếm Part thuộc dữ liệu cấp độ đang tải (khóa quiz_<unit>_<part>);
+  // điểm quiz của cấp khác vẫn nằm trong localStorage nhưng không được tính.
   let passedCount = 0;
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key.startsWith('quiz_')) {
-      const val = localStorage.getItem(key);
+  getUnits().forEach((unit) => {
+    getPartsForUnit(unit).forEach((part) => {
+      const val = localStorage.getItem(`quiz_${unit}_${part}`);
       if (val) {
         const [score, total] = val.split('/').map(Number);
         if (score === total && total > 0) passedCount++;
       }
-    }
-  }
+    });
+  });
   el.innerHTML = `Total Progress: <strong>${passedCount}</strong> Section(s) Passed`;
 }
 
