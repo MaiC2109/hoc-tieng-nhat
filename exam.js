@@ -93,6 +93,24 @@ async function openPracticeTest() {
   renderPracticeTestList();
 }
 
+// Tải lại màn Luyện đề sau khi đổi cấp độ xem (dùng ở Bước 9): xóa dữ liệu
+// đã tải rồi tải + render lại theo tab đang mở. examSkillMap giữ nguyên
+// (khóa theo exam id, không phụ thuộc cấp độ).
+async function reloadPracticeForLevel() {
+  state.examState.examList = [];
+  state.examState.historyState.rows = [];
+  state.examState.historyState.expandedExamId = null;
+
+  renderPracticeTestLoading();
+  if (state.examState.activeTab === 'history') {
+    await loadExamHistory();
+    renderExamHistoryList();
+  } else {
+    await loadExamListWithAttempts();
+    renderPracticeTestList();
+  }
+}
+
 // ------------------------------------------------------------
 // Bước 6 — dropdown "Dạng bài", dùng chung cho cả tab "Hiện tại" lẫn
 // "History". Rule lọc:
@@ -161,12 +179,17 @@ async function loadExamListWithAttempts() {
     // định dạng 'YYYY-MM-DD' với cột date của Postgres.
     const todayStr = _srToday();
 
-    const { data: exams, error: examsError } = await supabaseClient
+    // Lọc theo cấp độ đang xem ngay ở server (exams.jlpt_level; spec ghi 'level'
+    // nhưng cột thật là jlpt_level). attempts bên dưới chỉ lấy theo examIds đã lọc.
+    let examsQuery = supabaseClient
       .from('exams')
-      .select('id, title, exam_type, pass_threshold_pct, retry_disabled, available_from')
+      .select('id, title, exam_type, pass_threshold_pct, retry_disabled, available_from, jlpt_level')
       .eq('is_published', true)
       .or(`available_from.is.null,available_from.lte.${todayStr}`)
       .order('created_at', { ascending: false });
+    examsQuery = applyLevelFilter(examsQuery, 'jlpt_level', getExamViewLevel());
+
+    const { data: exams, error: examsError } = await examsQuery;
 
     if (examsError) {
       console.error('Lỗi tải danh sách đề:', examsError);
@@ -231,7 +254,8 @@ async function loadExamListWithAttempts() {
 // dựa vào latestAttempt (đã join sẵn ở loadExamListWithAttempts()).
 // Trả về:
 //   { visible: false }                                -> ẩn khỏi tab "Hiện tại"
-//   { visible: true, key: 'new'|'in_progress'|'due_retry' }
+//   { visible: true, key: 'new'|'in_progress'|'due_retry'|'free' }
+// key 'free' chỉ khi đang xem cấp thấp hơn cấp hiện tại (isFreePracticeExamView()).
 // key 'due_retry' KHÁC với status thô 'needs_retry' trong DB: nó đã tính
 // thêm điều kiện next_retry_date <= hôm nay, áp dụng cho cả 3 status đã
 // nộp (submitted/passed/needs_retry) — không chỉ riêng needs_retry.
@@ -241,6 +265,10 @@ function getPracticeCardStatus(exam) {
 
   if (!attempt) return { visible: true, key: 'new' };
   if (attempt.status === 'in_progress') return { visible: true, key: 'in_progress' };
+
+  // Đang xem đề của cấp THẤP hơn cấp hiện tại -> luyện tự do: không có
+  // 'due_retry'; đề đã nộp luôn hiện với key 'free' ("Luyện tập lại").
+  if (isFreePracticeExamView()) return { visible: true, key: 'free' };
 
   // submitted / passed / needs_retry -> chỉ hiện ở tab "Hiện tại" nếu đã
   // đến hạn làm lại. Không có next_retry_date (null) hoặc còn ở tương lai
@@ -284,7 +312,9 @@ function renderPracticeTestList() {
     .filter(exam => matchesSkillFilter(exam.exam_type, exam.skillCode, skillFilter))
     .map(exam => ({ exam, cardStatus: getPracticeCardStatus(exam) }))
     .filter(({ cardStatus }) => cardStatus.visible)
-    .filter(({ cardStatus }) => statusFilter === 'all' || cardStatus.key === statusFilter);
+    // 'free' (Luyện tập lại) được lọc cùng nhóm với 'new' ("Chưa làm").
+    .filter(({ cardStatus }) => statusFilter === 'all' || cardStatus.key === statusFilter
+      || (cardStatus.key === 'free' && statusFilter === 'new'));
 
   if (!list || list.length === 0) {
     zone.innerHTML = `
@@ -318,10 +348,12 @@ async function loadExamHistory() {
   try {
     let query = supabaseClient
       .from('exam_attempts')
-      .select('id, exam_id, attempt_number, status, total_score, total_possible, submitted_at, exams ( title, exam_type )')
+      .select('id, exam_id, attempt_number, status, total_score, total_possible, submitted_at, exams!inner ( title, exam_type, jlpt_level )')
       .eq('user_id', state.currentUser.id)
       .in('status', ['submitted', 'passed', 'needs_retry'])
       .order('submitted_at', { ascending: false });
+    // Lịch sử chỉ gồm đề thuộc cấp độ đang xem (inner join + lọc exams.jlpt_level).
+    query = applyLevelFilter(query, 'exams.jlpt_level', getExamViewLevel());
 
     // Input type="date" trả về 'YYYY-MM-DD' -> ghép giờ đầu/cuối ngày để
     // lọc trọn vẹn cả ngày đã chọn trên cột submitted_at (timestamptz).
@@ -607,6 +639,24 @@ function renderExamCard(exam, cardStatus) {
     actionsHtml = `
       <button class="btn btn-primary" onclick="continueExamAttempt('${attempt.id}')">
         Tiếp tục làm bài
+      </button>
+    `;
+  } else if (status.key === 'free') {
+    // Cấp thấp hơn cấp hiện tại: luyện tập tự do, bắt đầu như đề mới
+    // (startExamAttempt tự tăng attempt_number).
+    const scoreText = (attempt && attempt.total_score != null && attempt.total_possible != null)
+      ? `${attempt.total_score}/${attempt.total_possible}`
+      : '—';
+    statusHtml = `
+      <span class="exam-status-badge exam-status-new">Luyện tập lại</span>
+      <span class="exam-score-text">${scoreText} điểm (lần gần nhất)</span>
+    `;
+    actionsHtml = `
+      <button class="btn btn-outline" onclick="viewExamAttemptResult('${attempt.id}')">
+        Xem lại
+      </button>
+      <button class="btn btn-primary" onclick="startExamAttempt('${exam.id}')">
+        Bắt đầu
       </button>
     `;
   } else if (status.key === 'due_retry') {
