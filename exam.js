@@ -2179,6 +2179,16 @@ async function submitExamAttempt(opts) {
       }
     });
 
+    // Thông tin đề (từ examList, đã có jlpt_level nhờ loadExamListWithAttempts).
+    // Đề thuộc cấp THẤP hơn cấp hiện tại của học viên = luyện tập tự do: vẫn chấm
+    // điểm, lưu attempt/attempt_answers để xem lại, nhưng KHÔNG ghi
+    // question_mistake_tracker và KHÔNG đặt ngày làm lại (next_retry_date = null),
+    // để không tạo nhắc/hạn cho nội dung ngoài cấp đang học. Không tìm thấy
+    // examInfo -> coi như KHÔNG phải luyện tập (hành vi cũ).
+    // (Cột trong DB là jlpt_level; spec ghi 'level'.)
+    const examInfo = (state.examState.examList || []).find(e => e.id === attempt.exam_id) || null;
+    const isFreePracticeSubmit = !!(examInfo && isBelowCurrentLevel(examInfo.jlpt_level));
+
     // Tier 7: cập nhật question_mistake_tracker cho từng câu sai trong attempt này.
     // Dùng lại gradedByBankId đã chấm ở bước 2, không chấm lại/không đổi logic điểm.
     // upsert theo (user_id, question_id) — đúng UNIQUE constraint của bảng:
@@ -2189,7 +2199,7 @@ async function submitExamAttempt(opts) {
     // thường chỉ vài chục, cùng quy mô với vòng lặp update is_correct ở bước 2.
     const wrongBankIds = Object.keys(gradedByBankId).filter(bankId => gradedByBankId[bankId] === false);
 
-    if (wrongBankIds.length > 0 && state.currentUser) {
+    if (!isFreePracticeSubmit && wrongBankIds.length > 0 && state.currentUser) {
       const today = new Date().toISOString().slice(0, 10); // yyyy-mm-dd, khớp kiểu cột `date`
 
       const { data: existingTrackers, error: trackerFetchError } = await supabaseClient
@@ -2224,7 +2234,6 @@ async function submitExamAttempt(opts) {
     }
 
     // 4. Xác định status ('passed'/'needs_retry') theo pass_threshold_pct của đề.
-    const examInfo = (state.examState.examList || []).find(e => e.id === attempt.exam_id) || null;
     const passThresholdPct = examInfo ? examInfo.pass_threshold_pct : null;
     const scorePct = totalPossible > 0 ? Math.round((totalScore / totalPossible) * 100) : 0;
 
@@ -2245,8 +2254,9 @@ async function submitExamAttempt(opts) {
     // NGOẠI LỆ: nếu đề được đánh dấu retry_disabled=true (Tier 2, cột mới
     // trong bảng exams) -> bỏ qua hoàn toàn, không gọi computeRetryAfterDays,
     // next_retry_date luôn null bất kể exam_retry_rules nào khớp.
+    // Luyện tập tự do (đề cấp thấp hơn): bỏ qua, next_retry_date = null.
     let nextRetryDate = null;
-    if (!examInfo || examInfo.retry_disabled !== true) {
+    if (!isFreePracticeSubmit && (!examInfo || examInfo.retry_disabled !== true)) {
       const retryAfterDays = await computeRetryAfterDays({
         totalScore,
         totalPossible,
