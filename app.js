@@ -350,6 +350,7 @@ const STUDENT_CONFIG = {
   // Supabase (Production)
   supabaseUrl: "https://zlblylqosqwnhudeivpt.supabase.co",
   supabaseAnonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpsYmx5bHFvc3F3bmh1ZGVpdnB0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI1Mzk0NjUsImV4cCI6MjA5ODExNTQ2NX0.Xa8FblRuypm_eHMGz8GrCpwloKnzjgjTu8z_1ivS8_4",
+  // vocabUrl cũ (không lọc cấp) không còn dùng — initApp dùng buildVocabUrl(level).
   vocabUrl: "https://zlblylqosqwnhudeivpt.supabase.co/rest/v1/vocabulary?order=id.asc",
   deviceLogUrl: "https://zlblylqosqwnhudeivpt.supabase.co/rest/v1/device_logs"
 };
@@ -521,6 +522,47 @@ function sbAuthHeaders() {
 }
 
 // 3. Nạp dữ liệu từ Supabase
+
+// URL tải từ vựng của MỘT cấp độ (lọc ở server theo cột jlpt_level).
+// Lưu ý: spec ghi cột 'level' nhưng DB thật dùng 'jlpt_level' (đã chốt ở P2A).
+function buildVocabUrl(level) {
+  return `${STUDENT_CONFIG.supabaseUrl}/rest/v1/vocabulary?order=id.asc${levelFilterParam('jlpt_level', level)}`;
+}
+
+// Khóa cache THEO CẤP (khóa cũ 'vocab_cache'/'vocab_cache_time' không còn đọc/ghi, cũng không xóa).
+function vocabCacheKey(level) { return `vocab_cache_${level}`; }
+function vocabCacheTimeKey(level) { return `vocab_cache_time_${level}`; }
+
+// Tải toàn bộ từ vựng của 1 cấp, phân trang bằng header Range (PostgREST giới
+// hạn mặc định 1000 dòng/lần). Trả về mảng đã lọc item có id; ném lỗi nếu HTTP lỗi.
+const VOCAB_PAGE_SIZE = 1000;
+async function loadVocabularyForLevel(level) {
+  const url = buildVocabUrl(level);
+  const all = [];
+  for (let from = 0; ; from += VOCAB_PAGE_SIZE) {
+    const response = await fetch(url, {
+      headers: {
+        'apikey':        STUDENT_CONFIG.supabaseAnonKey,
+        'Authorization': `Bearer ${STUDENT_CONFIG.supabaseAnonKey}`,
+        'Content-Type':  'application/json',
+        'Range-Unit':    'items',
+        'Range':         `${from}-${from + VOCAB_PAGE_SIZE - 1}`
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(`Supabase trả về lỗi: ${response.status} ${response.statusText}`);
+    }
+
+    // Supabase trả về JSON array trực tiếp — không cần mapping như Google Sheet
+    const rows = await response.json();
+    all.push(...rows);
+    if (rows.length < VOCAB_PAGE_SIZE) break;
+  }
+  window.vocabularyData = all.filter(item => item.id);
+  return window.vocabularyData;
+}
+
 async function initApp() {
   const progressEl = document.getElementById('global-progress');
   if (progressEl) progressEl.textContent = 'Đang tải dữ liệu...';
@@ -529,9 +571,10 @@ async function initApp() {
   await getCurrentSession();
   await loadCurrentLevel();
 
-  // Kiểm tra cache — tránh gọi API mỗi lần load trang
-  const cachedData = localStorage.getItem('vocab_cache');
-  const cacheTime  = localStorage.getItem('vocab_cache_time');
+  // Kiểm tra cache THEO CẤP — tránh gọi API mỗi lần load trang
+  const level = getCurrentLevel();
+  const cachedData = localStorage.getItem(vocabCacheKey(level));
+  const cacheTime  = localStorage.getItem(vocabCacheTimeKey(level));
   const ONE_HOUR   = 3600000;
 
   if (cachedData && cacheTime && (Date.now() - parseInt(cacheTime) < ONE_HOUR)) {
@@ -542,25 +585,11 @@ async function initApp() {
 
   // Fetch từ Supabase REST API
   try {
-    const response = await fetch(STUDENT_CONFIG.vocabUrl, {
-      headers: {
-        'apikey':        STUDENT_CONFIG.supabaseAnonKey,
-        'Authorization': `Bearer ${STUDENT_CONFIG.supabaseAnonKey}`,
-        'Content-Type':  'application/json'
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(`Supabase trả về lỗi: ${response.status} ${response.statusText}`);
-    }
-
-    // Supabase trả về JSON array trực tiếp — không cần mapping như Google Sheet
-    const rows = await response.json();
-    window.vocabularyData = rows.filter(item => item.id);
+    await loadVocabularyForLevel(level);
 
     // Lưu cache
-    localStorage.setItem('vocab_cache', JSON.stringify(window.vocabularyData));
-    localStorage.setItem('vocab_cache_time', Date.now().toString());
+    localStorage.setItem(vocabCacheKey(level), JSON.stringify(window.vocabularyData));
+    localStorage.setItem(vocabCacheTimeKey(level), Date.now().toString());
 
     startUI();
   } catch (err) {
@@ -1859,8 +1888,11 @@ function syncData() {
   if (progressEl) progressEl.textContent = 'Đang đồng bộ lại dữ liệu...';
 
   // Xóa bộ nhớ đệm
-  localStorage.removeItem('vocab_cache');
-  localStorage.removeItem('vocab_cache_time');
+  // Xóa cache từ vựng của TẤT CẢ cấp (khóa theo cấp), rồi initApp tải lại cấp hiện tại.
+  JLPT_LEVELS.forEach((lv) => {
+    localStorage.removeItem(vocabCacheKey(lv));
+    localStorage.removeItem(vocabCacheTimeKey(lv));
+  });
 
   // Gọi lại hàm initApp để tải mới hoàn toàn
   initApp().then(() => {
