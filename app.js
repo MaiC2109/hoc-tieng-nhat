@@ -129,6 +129,13 @@ function _srSaveAll(data) {
   localStorage.setItem(SR_STORAGE_KEY, JSON.stringify(data));
 }
 
+// true nếu từ thuộc cấp hiện tại; từ không có trường jlpt_level (dữ liệu cũ) -> coi là hợp lệ.
+// (Cột trong DB là jlpt_level; spec ghi 'level'.)
+function _srWordInCurrentLevel(w) {
+  if (!w || w.jlpt_level === undefined || w.jlpt_level === null) return true;
+  return normalizeJlptLevel(w.jlpt_level) === getCurrentLevel();
+}
+
 // Đánh dấu một danh sách từ (vd: cả 1 Part) là "đã học lần đầu",
 // chỉ áp dụng cho những từ CHƯA có trong sr_vocab — không ghi đè từ đã có lịch sử ôn.
 function srMarkWordsAsLearned(words) {
@@ -136,6 +143,9 @@ function srMarkWordsAsLearned(words) {
   let changed = false;
   const newlyLearned = [];
   words.forEach(w => {
+    // An toàn khi cache lẫn cấp: bỏ qua từ có cấp khác cấp hiện tại (không ghi
+    // sr_vocab, không upsert vocab_srs_progress). Từ không có trường jlpt_level -> không chặn.
+    if (!_srWordInCurrentLevel(w)) return;
     const id = String(w.id);
     if (!data[id]) {
       const due = new Date();
@@ -287,6 +297,7 @@ function srGetDueWords() {
   const today = _srToday();
 
   return window.vocabularyData.filter(w => {
+    if (!_srWordInCurrentLevel(w)) return false; // phòng dữ liệu cache lẫn cấp
     const st = data[String(w.id)];
     if (!st || !st.dueDate) return false; // chưa từng học -> không tính vào "ôn tập"
     return st.dueDate <= today;
