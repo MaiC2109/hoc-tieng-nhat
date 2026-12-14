@@ -26,6 +26,7 @@ const SKILL_CODE_LABELS = {
 state.examState = state.examState || {
   examList: [],       // danh sách đề đã join với attempt gần nhất của user
   isLoading: false,
+  viewLevel: null,    // cấp độ đang XEM ở màn Luyện đề; null = dùng cấp hiện tại (xem getExamViewLevel() trong app.js)
   activeTab: 'current', // 'current' | 'history' — tab đang chọn ở màn Luyện đề
   filters: {
     skill: 'all',   // 'all' | 'vocab' | 'kanji' | 'grammar' | 'reading' | 'listening' | 'full' — dùng chung 2 tab

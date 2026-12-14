@@ -11,8 +11,98 @@ const state = {
   reviewFlashcardState: null, // trạng thái riêng cho phiên Ôn tập (Spaced Repetition)
   mistakeQuizState: null, // trạng thái riêng cho phiên "Câu hỏi hay sai" (question_mistake_tracker)
   currentUser: null, // { id, access_token } của học viên đã đăng nhập, set bởi getCurrentSession()
+  level: { current: 'N3', loaded: false }, // profiles.jlpt_level (xem loadCurrentLevel)
   sessionStartTimes: {} // { [partKey|'review']: ISOString } — thời điểm bắt đầu phiên Flashcard/Quiz/Review
 };
+
+// ============================================================
+//  CẤP ĐỘ JLPT CỦA HỌC VIÊN (P2c)
+//  state.level.current = profiles.jlpt_level của học viên đang đăng nhập
+//  (đọc bởi loadCurrentLevel() trong initApp). Mặc định 'N3' khi chưa đọc
+//  được. Cần jlpt-levels.js nạp TRƯỚC file này (JLPT_LEVELS, isValidJlptLevel,
+//  normalizeJlptLevel, jlptLevelRank). Lọc theo cấp độ chỉ ở UI (không phải RLS).
+// ============================================================
+const LEVEL_FALLBACK = 'N3';
+
+// Cấp độ hiện tại của học viên (luôn hợp lệ).
+function getCurrentLevel() {
+  return isValidJlptLevel(state.level.current) ? normalizeJlptLevel(state.level.current) : LEVEL_FALLBACK;
+}
+
+// Cấp độ đang XEM ở màn Luyện đề: viewLevel nếu hợp lệ và <= cấp hiện tại,
+// ngược lại cấp hiện tại. (state.examState khai báo trong exam.js, nên đọc an toàn.)
+function getExamViewLevel() {
+  const view = state.examState ? state.examState.viewLevel : null;
+  if (isValidJlptLevel(view) && jlptLevelRank(view) <= jlptLevelRank(getCurrentLevel())) {
+    return normalizeJlptLevel(view);
+  }
+  return getCurrentLevel();
+}
+
+// true khi đang xem đề của cấp THẤP hơn cấp hiện tại (luyện tự do, không tính nhắc/tiến độ).
+function isFreePracticeExamView() {
+  return isBelowCurrentLevel(getExamViewLevel());
+}
+
+// true nếu `level` hợp lệ và thấp hơn cấp hiện tại của học viên.
+function isBelowCurrentLevel(level) {
+  return isValidJlptLevel(level) && jlptLevelRank(level) < jlptLevelRank(getCurrentLevel());
+}
+
+// Các cấp học viên được chọn để xem: xếp hạng <= cấp hiện tại, thứ tự cao -> thấp.
+function getSelectableLevels() {
+  const maxRank = jlptLevelRank(getCurrentLevel());
+  return JLPT_LEVELS.filter((lv) => jlptLevelRank(lv) <= maxRank).slice().reverse();
+}
+
+// Đoạn query-string cho REST: "&<column>=eq.<level>" (level không hợp lệ -> cấp hiện tại).
+function levelFilterParam(column = 'level', level = getCurrentLevel()) {
+  const lv = isValidJlptLevel(level) ? normalizeJlptLevel(level) : getCurrentLevel();
+  return `&${column}=eq.${lv}`;
+}
+
+// Áp bộ lọc cấp độ lên 1 query supabase-js: query.eq(column, level).
+function applyLevelFilter(query, column = 'level', level = getCurrentLevel()) {
+  const lv = isValidJlptLevel(level) ? normalizeJlptLevel(level) : getCurrentLevel();
+  return query.eq(column, lv);
+}
+
+// Đặt cấp độ xem ở màn Luyện đề. Chỉ nhận cấp hợp lệ và <= cấp hiện tại.
+// Trả true/false; CHƯA tải lại gì (nơi gọi tự làm).
+function setExamViewLevel(level) {
+  if (!isValidJlptLevel(level)) return false;
+  if (jlptLevelRank(level) > jlptLevelRank(getCurrentLevel())) return false;
+  if (!state.examState) return false;
+  state.examState.viewLevel = normalizeJlptLevel(level);
+  return true;
+}
+
+// Đọc profiles.jlpt_level của học viên hiện tại (RLS "Users can read own profile").
+// Lỗi/rỗng/giá trị lạ -> 'N3' + console.warn (không alert).
+async function loadCurrentLevel() {
+  state.level.current = LEVEL_FALLBACK;
+  if (!state.currentUser) {
+    console.warn('loadCurrentLevel: chưa có session, dùng cấp độ mặc định', LEVEL_FALLBACK);
+    return;
+  }
+  try {
+    const { data, error } = await supabaseClient
+      .from('profiles')
+      .select('jlpt_level')
+      .eq('id', state.currentUser.id)
+      .maybeSingle();
+    if (error) throw error;
+
+    if (data && isValidJlptLevel(data.jlpt_level)) {
+      state.level.current = normalizeJlptLevel(data.jlpt_level);
+    } else {
+      console.warn('loadCurrentLevel: jlpt_level rỗng/không hợp lệ, dùng mặc định', LEVEL_FALLBACK, data);
+    }
+  } catch (err) {
+    console.warn('loadCurrentLevel: lỗi đọc jlpt_level, dùng mặc định', LEVEL_FALLBACK, err);
+  }
+  state.level.loaded = true;
+}
 
 // ============================================================
 //  SPACED REPETITION MODULE (SM-2 rút gọn, lưu localStorage)
@@ -435,6 +525,10 @@ async function initApp() {
   const progressEl = document.getElementById('global-progress');
   if (progressEl) progressEl.textContent = 'Đang tải dữ liệu...';
 
+  // Thứ tự: session -> cấp độ (profiles.jlpt_level) -> từ vựng -> startUI.
+  await getCurrentSession();
+  await loadCurrentLevel();
+
   // Kiểm tra cache — tránh gọi API mỗi lần load trang
   const cachedData = localStorage.getItem('vocab_cache');
   const cacheTime  = localStorage.getItem('vocab_cache_time');
@@ -442,7 +536,6 @@ async function initApp() {
 
   if (cachedData && cacheTime && (Date.now() - parseInt(cacheTime) < ONE_HOUR)) {
     window.vocabularyData = JSON.parse(cachedData);
-    await getCurrentSession();
     startUI();
     return;
   }
@@ -469,14 +562,12 @@ async function initApp() {
     localStorage.setItem('vocab_cache', JSON.stringify(window.vocabularyData));
     localStorage.setItem('vocab_cache_time', Date.now().toString());
 
-    await getCurrentSession();
     startUI();
   } catch (err) {
     console.error("Lỗi tải:", err);
     // Fallback: nếu có cache cũ (dù hết hạn) thì vẫn dùng, tránh trang trắng
     if (cachedData) {
       window.vocabularyData = JSON.parse(cachedData);
-      await getCurrentSession();
       startUI();
       if (progressEl) progressEl.textContent = '⚠️ Dùng dữ liệu cũ (offline)';
     } else {
