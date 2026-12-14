@@ -2198,6 +2198,10 @@ function setActiveReviewTab(tabKey) {
 
   const streakBlock = document.getElementById('review-vocab-streak-block');
   if (streakBlock) streakBlock.style.display = (tabKey === 'vocab') ? 'block' : 'none';
+
+  // Tab "Đề cần làm lại" hiện lưới thẻ nhiều cột -> nới rộng khung (class review-wide trong style.css).
+  const reviewWrap = document.querySelector('#section-review .review-page-wrap');
+  if (reviewWrap) reviewWrap.classList.toggle('review-wide', tabKey === 'examretry');
 }
 
 // ============================================================
@@ -2462,6 +2466,7 @@ function renderMistakeQuizSummary() {
 // Mở tab "Đề cần làm lại" — gọi từ nút tab trong index.html
 async function openExamRetryReview() {
   stopAllAudio();
+  setActiveReviewTab('examretry'); // đổi nút tab active, ẩn khối streak, nới rộng khung
 
   const zone = document.getElementById('review-zone');
   if (!zone) {
@@ -2517,7 +2522,7 @@ function renderExamRetryReviewList(rows) {
     return;
   }
 
-  zone.innerHTML = rows.map(r => {
+  zone.innerHTML = '<div class="exam-grid">' + rows.map(r => {
     const exam = r.exams || {};
     const scoreText = (r.total_score != null && r.total_possible != null)
       ? `${r.total_score}/${r.total_possible}`
@@ -2543,7 +2548,7 @@ function renderExamRetryReviewList(rows) {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + '</div>';
 }
 
 /*
