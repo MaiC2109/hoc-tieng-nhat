@@ -88,15 +88,73 @@ async function openPracticeTest() {
   const statusFilterLabel = document.getElementById('practice-status-filter-label');
   if (statusFilterLabel) statusFilterLabel.style.display = 'flex';
 
+  // Bộ chuyển cấp độ + banner luyện tập (viewLevel giữ nguyên suốt phiên, không lưu storage).
+  renderPracticeLevelSwitch();
+  renderPracticeLevelBanner();
+
   renderPracticeTestLoading();
   await loadExamListWithAttempts();
   renderPracticeTestList();
+}
+
+// ------------------------------------------------------------
+// Bộ chuyển cấp độ XEM đề ở màn Luyện đề. Các nút lấy từ getSelectableLevels()
+// (cấp <= cấp hiện tại, cao -> thấp); chỉ hiện khi có >= 2 lựa chọn. Nằm trong
+// #section-practice nên tự ẩn khi sang màn làm bài / kết quả (panel khác).
+// ------------------------------------------------------------
+function renderPracticeLevelSwitch() {
+  const box = document.getElementById('practice-level-switch');
+  if (!box) return;
+
+  const levels = getSelectableLevels();
+  if (levels.length < 2) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  const viewLevel = getExamViewLevel();
+  box.innerHTML = `<span class="practice-level-label">Cấp độ:</span>` + levels.map(lv => `
+    <button type="button" class="practice-level-btn${lv === viewLevel ? ' active' : ''}"
+      onclick="selectPracticeLevel('${lv}')">${lv}</button>
+  `).join('');
+  box.style.display = 'flex';
+}
+
+// Banner nhắc đang ở chế độ luyện tập (xem đề cấp thấp hơn cấp hiện tại).
+function renderPracticeLevelBanner() {
+  const banner = document.getElementById('practice-level-banner');
+  if (!banner) return;
+
+  if (!isFreePracticeExamView()) {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+    return;
+  }
+
+  const current = getCurrentLevel();
+  banner.innerHTML = `
+    <span>Đang xem đề ${getExamViewLevel()} — chế độ luyện tập: không tính lịch làm lại, không nhắc.</span>
+    <button type="button" class="btn btn-outline" onclick="selectPracticeLevel('${current}')">Về ${current}</button>
+  `;
+  banner.style.display = 'flex';
+}
+
+// Bấm 1 cấp: đặt viewLevel (chỉ trong state, KHÔNG lưu localStorage/sessionStorage —
+// tải lại trang là về cấp hiện tại), cập nhật nút + banner rồi tải lại danh sách/lịch sử.
+async function selectPracticeLevel(level) {
+  if (!setExamViewLevel(level)) return;
+  renderPracticeLevelSwitch();
+  renderPracticeLevelBanner();
+  await reloadPracticeForLevel();
 }
 
 // Tải lại màn Luyện đề sau khi đổi cấp độ xem (dùng ở Bước 9): xóa dữ liệu
 // đã tải rồi tải + render lại theo tab đang mở. examSkillMap giữ nguyên
 // (khóa theo exam id, không phụ thuộc cấp độ).
 async function reloadPracticeForLevel() {
+  // Bỏ qua kết quả cũ nếu học viên bấm đổi cấp liên tiếp.
+  const seq = (state.examState._levelReloadSeq = (state.examState._levelReloadSeq || 0) + 1);
   state.examState.examList = [];
   state.examState.historyState.rows = [];
   state.examState.historyState.expandedExamId = null;
@@ -104,9 +162,11 @@ async function reloadPracticeForLevel() {
   renderPracticeTestLoading();
   if (state.examState.activeTab === 'history') {
     await loadExamHistory();
+    if (seq !== state.examState._levelReloadSeq) return;
     renderExamHistoryList();
   } else {
     await loadExamListWithAttempts();
+    if (seq !== state.examState._levelReloadSeq) return;
     renderPracticeTestList();
   }
 }

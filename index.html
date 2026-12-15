@@ -198,6 +198,11 @@
           <p>Chọn một đề thi để bắt đầu hoặc tiếp tục làm bài.</p>
         </div>
 
+        <!-- Bộ chuyển cấp độ XEM đề (chỉ hiện khi có >= 2 lựa chọn) — dựng bởi
+             renderPracticeLevelSwitch() trong exam.js. Nằm trong #section-practice nên
+             tự ẩn theo panel khi ở màn làm bài / kết quả. -->
+        <div class="practice-level-switch" id="practice-level-switch" style="display:none;"></div>
+
         <!-- 2 tab "Hiện tại"/"History" — switchPracticeTab() trong exam.js.
              Tab "Hiện tại": lọc theo getPracticeCardStatus() (Bước 4).
              Tab "History": load riêng qua loadExamHistory() (Bước 5). -->
@@ -211,6 +216,9 @@
             History
           </button>
         </div>
+
+        <!-- Banner chế độ luyện tập (khi xem đề cấp thấp hơn cấp hiện tại) — renderPracticeLevelBanner() trong exam.js. -->
+        <div class="practice-level-banner" id="practice-level-banner" style="display:none;"></div>
 
         <!-- Bước 6 — "Dạng bài" dùng chung cả 2 tab, "Trạng thái" chỉ tab
              "Hiện tại" (ẩn/hiện qua switchPracticeTab()/openPracticeTest()
