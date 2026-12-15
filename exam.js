@@ -26,6 +26,7 @@ const SKILL_CODE_LABELS = {
 state.examState = state.examState || {
   examList: [],       // danh sách đề đã join với attempt gần nhất của user
   isLoading: false,
+  availableLevels: null, // các cấp (<= cấp hiện tại) có đề đã publish; null = chưa biết (xem loadPracticeAvailableLevels)
   viewLevel: null,    // cấp độ đang XEM ở màn Luyện đề; null = dùng cấp hiện tại (xem getExamViewLevel() trong app.js)
   activeTab: 'current', // 'current' | 'history' — tab đang chọn ở màn Luyện đề
   filters: {
@@ -91,6 +92,8 @@ async function openPracticeTest() {
   // Bộ chuyển cấp độ + banner luyện tập (viewLevel giữ nguyên suốt phiên, không lưu storage).
   renderPracticeLevelSwitch();
   renderPracticeLevelBanner();
+  // Tra cấp thấp nào có đề đã publish (không chặn việc tải danh sách), xong thì vẽ lại bộ chuyển.
+  loadPracticeAvailableLevels().then(renderPracticeLevelSwitch);
 
   renderPracticeTestLoading();
   await loadExamListWithAttempts();
@@ -102,11 +105,37 @@ async function openPracticeTest() {
 // (cấp <= cấp hiện tại, cao -> thấp); chỉ hiện khi có >= 2 lựa chọn. Nằm trong
 // #section-practice nên tự ẩn khi sang màn làm bài / kết quả (panel khác).
 // ------------------------------------------------------------
+// Các cấp (<= cấp hiện tại) đang có ít nhất 1 đề đã publish và tới ngày mở.
+// Lưu ở state.examState.availableLevels; null = chưa biết/lỗi -> hiện mọi cấp được chọn.
+async function loadPracticeAvailableLevels() {
+  try {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const { data, error } = await supabaseClient
+      .from('exams')
+      .select('jlpt_level')
+      .eq('is_published', true)
+      .or(`available_from.is.null,available_from.lte.${todayStr}`)
+      .in('jlpt_level', getSelectableLevels());
+    if (error) throw error;
+    state.examState.availableLevels = [...new Set((data || []).map(r => r.jlpt_level))];
+  } catch (err) {
+    console.warn('Không tải được các cấp có đề, hiện đủ các cấp:', err);
+    state.examState.availableLevels = null;
+  }
+}
+
+// Cấp hiện tại và cấp đang xem luôn có mặt; cấp thấp hơn chỉ hiện khi có đề.
+function getPracticeSwitchLevels() {
+  const avail = state.examState.availableLevels;
+  const keep = new Set([getCurrentLevel(), getExamViewLevel()]);
+  return getSelectableLevels().filter(lv => keep.has(lv) || !avail || avail.includes(lv));
+}
+
 function renderPracticeLevelSwitch() {
   const box = document.getElementById('practice-level-switch');
   if (!box) return;
 
-  const levels = getSelectableLevels();
+  const levels = getPracticeSwitchLevels();
   if (levels.length < 2) {
     box.style.display = 'none';
     box.innerHTML = '';
