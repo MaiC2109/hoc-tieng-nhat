@@ -62,7 +62,7 @@ state.examState = state.examState || {
   // Trạng thái ẩn/hiện đáp án ở màn Kết quả (chỉ trong bộ nhớ, reset mỗi lần render màn kết quả):
   //   questionsReview: danh sách câu đang xem; revealed: { [examQuestionId]: true } (không có = ẩn);
   //   filter: 'all' | 'wrong' ('wrong' chỉ có nghĩa khi mọi câu đang hiện)
-  resultView: { questionsReview: [], revealed: {}, filter: 'all' }
+  // resultView: { questionsReview: [], revealed: {}, filter: 'all' }
 };
 
 // ------------------------------------------------------------
@@ -2723,96 +2723,110 @@ function buildQuestionsReview(flatQuestions, answersByBankId) {
   });
 }
 
+// [TẮT - Part B ẩn/hiện đáp án màn Kết quả học viên] Đã comment out; khôi phục = bỏ "// " ở đầu dòng.
 // ------------------------------------------------------------
 // Trạng thái ẩn/hiện đáp án ở màn Kết quả (state.examState.resultView).
 // Các hàm dưới đây CHỈ cập nhật state, không render — phần giao diện nối ở bước sau.
 // ------------------------------------------------------------
-
+//
 // Reset về "ẩn hết, lọc Tất cả" — gọi ở đầu renderExamResultScreen() nên mỗi lần
 // mở/render màn kết quả (kể cả "Xem lại") đều bắt đầu từ trạng thái ẩn.
-function initResultRevealState(questionsReview) {
-  state.examState.resultView = {
-    questionsReview: questionsReview || [],
-    revealed: {},
-    filter: 'all'
-  };
-}
-
-function isQuestionRevealed(examQuestionId) {
-  return !!state.examState.resultView.revealed[examQuestionId];
-}
-
+// function initResultRevealState(questionsReview) {
+//   state.examState.resultView = {
+//     questionsReview: questionsReview || [],
+//     revealed: {},
+//     filter: 'all'
+//   };
+// }
+//
+// function isQuestionRevealed(examQuestionId) {
+//   return !!state.examState.resultView.revealed[examQuestionId];
+// }
+//
 // true khi có ít nhất 1 câu và MỌI câu đều đang hiện.
-function areAllQuestionsRevealed() {
-  const { questionsReview } = state.examState.resultView;
-  return questionsReview.length > 0 && questionsReview.every(q => isQuestionRevealed(q.examQuestionId));
-}
-
+// function areAllQuestionsRevealed() {
+//   const { questionsReview } = state.examState.resultView;
+//   return questionsReview.length > 0 && questionsReview.every(q => isQuestionRevealed(q.examQuestionId));
+// }
+//
 // flag=true: hiện mọi câu; flag=false: ẩn mọi câu và đặt bộ lọc về 'all'.
-function setAllRevealed(flag) {
-  const view = state.examState.resultView;
-  view.revealed = {};
-  if (flag) {
-    view.questionsReview.forEach(q => { view.revealed[q.examQuestionId] = true; });
-  } else {
-    view.filter = 'all';
-  }
-}
-
+// function setAllRevealed(flag) {
+//   const view = state.examState.resultView;
+//   view.revealed = {};
+//   if (flag) {
+//     view.questionsReview.forEach(q => { view.revealed[q.examQuestionId] = true; });
+//   } else {
+//     view.filter = 'all';
+//   }
+// }
+//
 // Đảo ẩn/hiện 1 câu. Không đụng filter (nếu đang 'wrong' mà có câu bị ẩn thì
 // phần giao diện sẽ xử lý ở bước sau).
-function toggleQuestionReveal(examQuestionId) {
-  const view = state.examState.resultView;
-  if (view.revealed[examQuestionId]) {
-    delete view.revealed[examQuestionId];
-  } else {
-    view.revealed[examQuestionId] = true;
-  }
-}
-
-function setResultFilter(filter) {
-  state.examState.resultView.filter = (filter === 'wrong') ? 'wrong' : 'all';
-}
-
+// function toggleQuestionReveal(examQuestionId) {
+//   const view = state.examState.resultView;
+//   if (view.revealed[examQuestionId]) {
+//     delete view.revealed[examQuestionId];
+//   } else {
+//     view.revealed[examQuestionId] = true;
+//   }
+// }
+//
+// function setResultFilter(filter) {
+//   state.examState.resultView.filter = (filter === 'wrong') ? 'wrong' : 'all';
+// }
+//
 // id các câu đang được liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu
 // !is_correct (không xét revealed, vì lọc "Câu sai" chỉ có nghĩa khi mọi câu đang hiện).
-function getVisibleQuestionIds() {
-  const { questionsReview, filter } = state.examState.resultView;
-  return questionsReview
-    .filter(q => filter !== 'wrong' || !q.is_correct)
-    .map(q => q.examQuestionId);
-}
-
+// function getVisibleQuestionIds() {
+//   const { questionsReview, filter } = state.examState.resultView;
+//   return questionsReview
+//     .filter(q => filter !== 'wrong' || !q.is_correct)
+//     .map(q => q.examQuestionId);
+// }
+//
 // ------------------------------------------------------------
 // Render lưới tổng quan tất cả câu hỏi, tô xanh (đúng) / đỏ (sai hoặc chưa
 // trả lời) — click nhảy xuống đúng câu đó trong danh sách chi tiết bên dưới.
 // ------------------------------------------------------------
-// Câu đang ẨN -> ô trung tính (không lộ đúng/sai); câu đang HIỆN -> xanh/đỏ như cũ.
-// Ô không có title/aria nói đúng/sai.
-function buildResultGridCells(questionsReview) {
-  return questionsReview.map(q => {
-    const cls = !isQuestionRevealed(q.examQuestionId)
-      ? 'exam-review-navnum-neutral'
-      : (q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong');
+// [TẮT Part B] Bản gốc của lưới số câu — đang dùng (tô xanh/đỏ theo đúng/sai).
+function renderResultQuestionsGrid(questionsReview) {
+  const cells = questionsReview.map(q => {
+    const cls = q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong';
     return `
       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToReviewQuestion('${q.examQuestionId}')">
         ${q.globalNumber}
       </button>
     `;
   }).join('');
+  return `<div class="exam-review-navnum-grid">${cells}</div>`;
 }
 
-function renderResultQuestionsGrid(questionsReview) {
-  return `<div class="exam-review-navnum-grid">${buildResultGridCells(questionsReview)}</div>`;
-}
-
+// Câu đang ẨN -> ô trung tính (không lộ đúng/sai); câu đang HIỆN -> xanh/đỏ như cũ.
+// Ô không có title/aria nói đúng/sai.
+// function buildResultGridCells(questionsReview) {
+//   return questionsReview.map(q => {
+//     const cls = !isQuestionRevealed(q.examQuestionId)
+//       ? 'exam-review-navnum-neutral'
+//       : (q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong');
+//     return `
+//       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToReviewQuestion('${q.examQuestionId}')">
+//         ${q.globalNumber}
+//       </button>
+//     `;
+//   }).join('');
+// }
+//
+// function renderResultQuestionsGrid(questionsReview) {
+//   return `<div class="exam-review-navnum-grid">${buildResultGridCells(questionsReview)}</div>`;
+// }
+//
 // Vẽ lại riêng lưới số câu ở sidebar theo state hiện tại (không render lại cả màn).
-function refreshResultGrid() {
-  const grid = document.querySelector('#exam-result-zone .exam-review-navnum-grid');
-  if (!grid) return;
-  grid.innerHTML = buildResultGridCells(state.examState.resultView.questionsReview);
-}
-
+// function refreshResultGrid() {
+//   const grid = document.querySelector('#exam-result-zone .exam-review-navnum-grid');
+//   if (!grid) return;
+//   grid.innerHTML = buildResultGridCells(state.examState.resultView.questionsReview);
+// }
+//
 function scrollToReviewQuestion(examQuestionId) {
   const el = document.getElementById(`review-q-${examQuestionId}`);
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2822,13 +2836,10 @@ function scrollToReviewQuestion(examQuestionId) {
 // Render chi tiết từng câu: câu hỏi, đáp án đã chọn, đáp án đúng (nếu sai),
 // và feedback/explanation nếu có trong question_bank.
 // ------------------------------------------------------------
+// [TẮT Part B] Bản gốc (trước Part B) của renderResultQuestionDetail — đang dùng. Bản Part B ở ngay dưới (đã comment).
 function renderResultQuestionDetail(q) {
   let answerHtml = '';
 
-  // Nút nghe lại audio câu hỏi ở màn Đáp án — CHỈ ở màn này mới có icon
-  // play/pause đổi theo trạng thái đang phát (màn làm bài không cần, giữ
-  // nguyên icon play tĩnh như cũ). Tái dùng state.currentAudio/
-  // stopCurrentAudio() có sẵn, không tạo audio element riêng.
   const audioBtnHtml = q.audio_url ? `
     <div class="exam-audio-controls">
       <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${q.examQuestionId}', '${q.audio_url}')">
@@ -2848,44 +2859,7 @@ function renderResultQuestionDetail(q) {
 
   const normalizedType = (q.question_type || '').trim().toLowerCase();
 
-  // Câu ẨN: không lộ đúng/sai (không badge, không màu xanh/đỏ, không đáp án đúng,
-  // không feedback) — thẻ câu đúng và câu sai cho ra HTML giống hệt nhau.
-  // Câu HIỆN: giữ nguyên toàn bộ HTML cũ, chỉ thêm nút "Ẩn đáp án".
-  const revealed = isQuestionRevealed(q.examQuestionId);
-  const hasAnswer = q.selected_answer != null && q.selected_answer !== '';
-
-  if (!revealed) {
-    if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
-      const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
-      const pickedIdx = hasAnswer ? q.choices.indexOf(q.selected_answer) : -1;
-      const pickText = !hasAnswer
-        ? '(Chưa trả lời)'
-        : (pickedIdx >= 0
-          ? `${labels[pickedIdx] || (pickedIdx + 1)}. ${q.choices[pickedIdx]}`
-          : q.selected_answer);
-
-      const optionsHtml = q.choices.map((choiceValue, i) => {
-        const label = labels[i] || (i + 1);
-        const pickedCls = (i === pickedIdx) ? ' exam-review-choice-picked' : '';
-        return `
-          <div class="exam-choice-btn exam-review-choice${pickedCls}">
-            <span class="exam-choice-label">${label}</span>
-            <span class="exam-choice-content">${choiceValue}</span>
-          </div>
-        `;
-      }).join('');
-
-      answerHtml = `
-        <div class="exam-review-yourpick">Bạn chọn: ${pickText}</div>
-        <div class="exam-choices-grid">${optionsHtml}</div>
-      `;
-    } else {
-      // fill_blank và mọi loại khác: chỉ hiện câu trả lời của học viên, trung tính.
-      answerHtml = `
-        <div class="exam-review-yourpick">Bạn chọn: ${hasAnswer ? q.selected_answer : '(Chưa trả lời)'}</div>
-      `;
-    }
-  } else if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+  if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
     const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
     const optionsHtml = q.choices.map((choiceValue, i) => {
       const label = labels[i] || (i + 1);
@@ -2915,7 +2889,7 @@ function renderResultQuestionDetail(q) {
     }).join('');
 
     answerHtml = `<div class="exam-choices-grid">${optionsHtml}</div>`;
-  } else if (revealed && normalizedType === 'fill_blank') {
+  } else if (normalizedType === 'fill_blank') {
     const yourAnswerText = (q.selected_answer != null && q.selected_answer !== '')
       ? q.selected_answer
       : '(Chưa trả lời)';
@@ -2930,28 +2904,17 @@ function renderResultQuestionDetail(q) {
     `;
   }
 
-  const feedbackHtml = (revealed && q.explanation) ? `
+  const feedbackHtml = q.explanation ? `
     <div class="exam-review-feedback">💡 Feedback: ${renderFeedbackMarkdown(q.explanation)}</div>
   ` : '';
-
-  // Badge Đúng/Sai chỉ khi câu đang HIỆN.
-  const statusBadgeHtml = revealed ? `
-        <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
-          ${q.is_correct ? 'Đúng' : 'Sai'}
-        </span>` : '';
-
-  // Nút Hiện/Ẩn đáp án của riêng câu này (onToggleQuestionReveal ở dưới).
-  const revealLabel = revealed ? 'Ẩn đáp án' : 'Hiện đáp án';
-  const revealBtnHtml = `
-        <button type="button" class="exam-review-reveal-btn" onclick="onToggleQuestionReveal('${q.examQuestionId}')"
-          aria-label="${revealLabel}" title="${revealLabel}">
-          <i class="ti ${revealed ? 'ti-eye-off' : 'ti-eye'}"></i> ${revealLabel}
-        </button>`;
 
   return `
     <div class="exam-question-block exam-review-question-block" id="review-q-${q.examQuestionId}">
       <div class="exam-question-number">
-        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>${statusBadgeHtml}${revealBtnHtml}
+        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>
+        <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
+          ${q.is_correct ? 'Đúng' : 'Sai'}
+        </span>
       </div>
       <div class="exam-question-content">${q.question_text || ''}</div>
       ${audioBtnHtml}
@@ -2961,158 +2924,298 @@ function renderResultQuestionDetail(q) {
   `;
 }
 
+// function renderResultQuestionDetail(q) {
+//   let answerHtml = '';
+//
+//   // Nút nghe lại audio câu hỏi ở màn Đáp án — CHỈ ở màn này mới có icon
+//   // play/pause đổi theo trạng thái đang phát (màn làm bài không cần, giữ
+//   // nguyên icon play tĩnh như cũ). Tái dùng state.currentAudio/
+//   // stopCurrentAudio() có sẵn, không tạo audio element riêng.
+//   const audioBtnHtml = q.audio_url ? `
+//     <div class="exam-audio-controls">
+//       <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${q.examQuestionId}', '${q.audio_url}')">
+//         <i class="ti ti-player-play" id="review-audio-icon-${q.examQuestionId}"></i> Nghe lại audio
+//       </button>
+//       <input type="range" class="exam-audio-progress" id="review-audio-progress-${q.examQuestionId}"
+//         min="0" max="100" step="0.1" value="0"
+//         oninput="seekReviewAudio('${q.examQuestionId}', this.value)" />
+//       <div class="exam-audio-speed-group" id="review-audio-speed-${q.examQuestionId}">
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.5, this)">0.5x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.75, this)">0.75x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1, this)">1x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1.5, this)">1.5x</button>
+//       </div>
+//     </div>
+//   ` : '';
+//
+//   const normalizedType = (q.question_type || '').trim().toLowerCase();
+//
+//   // Câu ẨN: không lộ đúng/sai (không badge, không màu xanh/đỏ, không đáp án đúng,
+//   // không feedback) — thẻ câu đúng và câu sai cho ra HTML giống hệt nhau.
+//   // Câu HIỆN: giữ nguyên toàn bộ HTML cũ, chỉ thêm nút "Ẩn đáp án".
+//   const revealed = isQuestionRevealed(q.examQuestionId);
+//   const hasAnswer = q.selected_answer != null && q.selected_answer !== '';
+//
+//   if (!revealed) {
+//     if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+//       const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+//       const pickedIdx = hasAnswer ? q.choices.indexOf(q.selected_answer) : -1;
+//       const pickText = !hasAnswer
+//         ? '(Chưa trả lời)'
+//         : (pickedIdx >= 0
+//           ? `${labels[pickedIdx] || (pickedIdx + 1)}. ${q.choices[pickedIdx]}`
+//           : q.selected_answer);
+//
+//       const optionsHtml = q.choices.map((choiceValue, i) => {
+//         const label = labels[i] || (i + 1);
+//         const pickedCls = (i === pickedIdx) ? ' exam-review-choice-picked' : '';
+//         return `
+//           <div class="exam-choice-btn exam-review-choice${pickedCls}">
+//             <span class="exam-choice-label">${label}</span>
+//             <span class="exam-choice-content">${choiceValue}</span>
+//           </div>
+//         `;
+//       }).join('');
+//
+//       answerHtml = `
+//         <div class="exam-review-yourpick">Bạn chọn: ${pickText}</div>
+//         <div class="exam-choices-grid">${optionsHtml}</div>
+//       `;
+//     } else {
+//       // fill_blank và mọi loại khác: chỉ hiện câu trả lời của học viên, trung tính.
+//       answerHtml = `
+//         <div class="exam-review-yourpick">Bạn chọn: ${hasAnswer ? q.selected_answer : '(Chưa trả lời)'}</div>
+//       `;
+//     }
+//   } else if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+//     const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+//     const optionsHtml = q.choices.map((choiceValue, i) => {
+//       const label = labels[i] || (i + 1);
+//       const isSelected = q.selected_answer === choiceValue;
+//       const isCorrectChoice = q.correct_answer === choiceValue;
+//
+//       let cls = '';
+//       let badge = '';
+//       if (isSelected && isCorrectChoice) {
+//         cls = 'exam-review-choice-correct';
+//         badge = '<span class="exam-review-choice-badge">✓ Bạn đã chọn — Đúng</span>';
+//       } else if (isSelected && !isCorrectChoice) {
+//         cls = 'exam-review-choice-wrong';
+//         badge = '<span class="exam-review-choice-badge">✗ Bạn đã chọn</span>';
+//       } else if (!isSelected && isCorrectChoice) {
+//         cls = 'exam-review-choice-correct-unselected';
+//         badge = '<span class="exam-review-choice-badge">✓ Đáp án đúng</span>';
+//       }
+//
+//       return `
+//         <div class="exam-choice-btn exam-review-choice ${cls}">
+//           <span class="exam-choice-label">${label}</span>
+//           <span class="exam-choice-content">${choiceValue}</span>
+//           ${badge}
+//         </div>
+//       `;
+//     }).join('');
+//
+//     answerHtml = `<div class="exam-choices-grid">${optionsHtml}</div>`;
+//   } else if (revealed && normalizedType === 'fill_blank') {
+//     const yourAnswerText = (q.selected_answer != null && q.selected_answer !== '')
+//       ? q.selected_answer
+//       : '(Chưa trả lời)';
+//
+//     answerHtml = `
+//       <div class="exam-review-fillblank">
+//         <div class="${q.is_correct ? 'exam-review-answer-correct' : 'exam-review-answer-wrong'}">
+//           Bạn đã trả lời: <strong>${yourAnswerText}</strong>
+//         </div>
+//         ${!q.is_correct ? `<div class="exam-review-answer-correct">Đáp án đúng: <strong>${q.correct_answer || ''}</strong></div>` : ''}
+//       </div>
+//     `;
+//   }
+//
+//   const feedbackHtml = (revealed && q.explanation) ? `
+//     <div class="exam-review-feedback">💡 Feedback: ${renderFeedbackMarkdown(q.explanation)}</div>
+//   ` : '';
+//
+//   // Badge Đúng/Sai chỉ khi câu đang HIỆN.
+//   const statusBadgeHtml = revealed ? `
+//         <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
+//           ${q.is_correct ? 'Đúng' : 'Sai'}
+//         </span>` : '';
+//
+//   // Nút Hiện/Ẩn đáp án của riêng câu này (onToggleQuestionReveal ở dưới).
+//   const revealLabel = revealed ? 'Ẩn đáp án' : 'Hiện đáp án';
+//   const revealBtnHtml = `
+//         <button type="button" class="exam-review-reveal-btn" onclick="onToggleQuestionReveal('${q.examQuestionId}')"
+//           aria-label="${revealLabel}" title="${revealLabel}">
+//           <i class="ti ${revealed ? 'ti-eye-off' : 'ti-eye'}"></i> ${revealLabel}
+//         </button>`;
+//
+//   return `
+//     <div class="exam-question-block exam-review-question-block" id="review-q-${q.examQuestionId}">
+//       <div class="exam-question-number">
+//         Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>${statusBadgeHtml}${revealBtnHtml}
+//       </div>
+//       <div class="exam-question-content">${q.question_text || ''}</div>
+//       ${audioBtnHtml}
+//       ${answerHtml}
+//       ${feedbackHtml}
+//     </div>
+//   `;
+// }
+
+// [TẮT - Part B ẩn/hiện đáp án màn Kết quả học viên] Đã comment out; khôi phục = bỏ "// " ở đầu dòng.
 // Khôi phục UI audio (icon play/pause, thanh tiến độ, nút tốc độ) cho audio đang gắn
 // `id` sau khi DOM của nó bị thay. Audio vẫn phát tiếp (không bị dừng khi render lại);
 // nếu phần tử không còn trong DOM (vd đang lọc bỏ câu đó) thì bỏ qua, không lỗi.
-function restoreReviewAudioUI(id) {
-  if (!id || !state.currentAudio || state.examState.playingReviewAudioId !== id) return;
-  if (!document.getElementById(`review-audio-icon-${id}`)) return;
-
-  setReviewAudioIcon(id, !state.currentAudio.paused);
-  updateReviewAudioProgress(id);
-
-  const rate = state.currentAudio.playbackRate;
-  const speedGroup = document.getElementById(`review-audio-speed-${id}`);
-  if (speedGroup && rate && rate !== 1) {
-    speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => {
-      b.classList.toggle('active', b.textContent.trim() === `${rate}x`);
-    });
-  }
-}
-
+// function restoreReviewAudioUI(id) {
+//   if (!id || !state.currentAudio || state.examState.playingReviewAudioId !== id) return;
+//   if (!document.getElementById(`review-audio-icon-${id}`)) return;
+//
+//   setReviewAudioIcon(id, !state.currentAudio.paused);
+//   updateReviewAudioProgress(id);
+//
+//   const rate = state.currentAudio.playbackRate;
+//   const speedGroup = document.getElementById(`review-audio-speed-${id}`);
+//   if (speedGroup && rate && rate !== 1) {
+//     speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => {
+//       b.classList.toggle('active', b.textContent.trim() === `${rate}x`);
+//     });
+//   }
+// }
+//
 // Đảo ẩn/hiện 1 câu — CẬP NHẬT CỤC BỘ: chỉ thay khối #review-q-<id>, không render lại cả
 // danh sách nên audio của câu/passage khác không bị ảnh hưởng. Không gọi Supabase.
-function onToggleQuestionReveal(examQuestionId) {
-  const view = state.examState.resultView;
-  const q = view.questionsReview.find(x => x.examQuestionId === examQuestionId);
-  if (!q) return;
-
-  toggleQuestionReveal(examQuestionId);
-
-  // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
-  if (view.filter === 'wrong' && !isQuestionRevealed(examQuestionId)) {
-    setResultFilter('all');
-    rerenderResultList();
-  } else {
-    const el = document.getElementById(`review-q-${examQuestionId}`);
-    if (el) {
-      el.outerHTML = renderResultQuestionDetail(q);
-      restoreReviewAudioUI(examQuestionId);
-    }
-    refreshResultGrid();
-  }
-
-  // Đồng bộ radio tổng + bộ lọc (viết ở Bước 6) — chỉ gọi khi đã có.
-  if (typeof syncRevealControls === 'function') syncRevealControls();
-}
-
+// function onToggleQuestionReveal(examQuestionId) {
+//   const view = state.examState.resultView;
+//   const q = view.questionsReview.find(x => x.examQuestionId === examQuestionId);
+//   if (!q) return;
+//
+//   toggleQuestionReveal(examQuestionId);
+//
+//   // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
+//   if (view.filter === 'wrong' && !isQuestionRevealed(examQuestionId)) {
+//     setResultFilter('all');
+//     rerenderResultList();
+//   } else {
+//     const el = document.getElementById(`review-q-${examQuestionId}`);
+//     if (el) {
+//       el.outerHTML = renderResultQuestionDetail(q);
+//       restoreReviewAudioUI(examQuestionId);
+//     }
+//     refreshResultGrid();
+//   }
+//
+//   // Đồng bộ radio tổng + bộ lọc (viết ở Bước 6) — chỉ gọi khi đã có.
+//   if (typeof syncRevealControls === 'function') syncRevealControls();
+// }
+//
 // Vẽ lại TOÀN BỘ danh sách câu theo getVisibleQuestionIds() (dùng khi đổi radio tổng/bộ lọc).
 // Giữ vị trí cuộn; audio đang phát vẫn phát tiếp và UI của nó được khôi phục nếu còn trong DOM.
-function rerenderResultList() {
-  const container = document.getElementById('exam-review-questions-list');
-  if (!container) return;
-
-  const scrollY = window.scrollY;
-  const view = state.examState.resultView;
-  const visibleIds = new Set(getVisibleQuestionIds());
-  const visible = view.questionsReview.filter(q => visibleIds.has(q.examQuestionId));
-
-  container.innerHTML = visible.length > 0
-    ? renderResultQuestionsListInner(visible)
-    : `<div class="empty-state">${view.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`;
-
-  restoreReviewAudioUI(state.examState.playingReviewAudioId);
-  refreshResultGrid();
-  window.scrollTo(0, scrollY);
-}
-
+// function rerenderResultList() {
+//   const container = document.getElementById('exam-review-questions-list');
+//   if (!container) return;
+//
+//   const scrollY = window.scrollY;
+//   const view = state.examState.resultView;
+//   const visibleIds = new Set(getVisibleQuestionIds());
+//   const visible = view.questionsReview.filter(q => visibleIds.has(q.examQuestionId));
+//
+//   container.innerHTML = visible.length > 0
+//     ? renderResultQuestionsListInner(visible)
+//     : `<div class="empty-state">${view.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`;
+//
+//   restoreReviewAudioUI(state.examState.playingReviewAudioId);
+//   refreshResultGrid();
+//   window.scrollTo(0, scrollY);
+// }
+//
 // ------------------------------------------------------------
 // Thanh điều khiển màn Kết quả: "Đáp án: Ẩn | Hiện" (cả bài) + bộ lọc "Tất cả | Câu sai".
 // Đặt trong .exam-result-main, ngay trên tiêu đề "Chi tiết bài làm". Bộ lọc chỉ mở khi
 // mọi câu đang hiện. Trạng thái các nút do syncRevealControls() cập nhật từ state.
 // (Không dùng class .practice-tab-btn vì exam.js toggle class đó ở chỗ khác.)
 // ------------------------------------------------------------
-function renderResultControls(questionsReview) {
-  if (!questionsReview || questionsReview.length === 0) return '';
-
-  return `
-    <div class="exam-result-controls" id="exam-result-controls">
-      <div class="exam-result-controls-group">
-        <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
-        <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
-          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
-            onclick="onRevealAllChange(false)">Ẩn</button>
-          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
-            onclick="onRevealAllChange(true)">Hiện</button>
-        </div>
-      </div>
-      <div class="exam-result-controls-group">
-        <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
-        <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
-          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
-            onclick="onResultFilterChange('all')">Tất cả</button>
-          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
-            onclick="onResultFilterChange('wrong')">Câu sai</button>
-        </div>
-      </div>
-      <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
-    </div>
-  `;
-}
-
+// function renderResultControls(questionsReview) {
+//   if (!questionsReview || questionsReview.length === 0) return '';
+//
+//   return `
+//     <div class="exam-result-controls" id="exam-result-controls">
+//       <div class="exam-result-controls-group">
+//         <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
+//         <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
+//           <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
+//             onclick="onRevealAllChange(false)">Ẩn</button>
+//           <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
+//             onclick="onRevealAllChange(true)">Hiện</button>
+//         </div>
+//       </div>
+//       <div class="exam-result-controls-group">
+//         <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
+//         <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
+//           <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
+//             onclick="onResultFilterChange('all')">Tất cả</button>
+//           <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
+//             onclick="onResultFilterChange('wrong')">Câu sai</button>
+//         </div>
+//       </div>
+//       <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
+//     </div>
+//   `;
+// }
+//
 // Cập nhật radio/bộ lọc/disabled/chú thích từ state. Gọi sau mọi thay đổi.
-function syncRevealControls() {
-  const box = document.getElementById('exam-result-controls');
-  if (!box) return;
-
-  const view = state.examState.resultView;
-  const allRevealed = areAllQuestionsRevealed();
-
-  // Đang lọc "Câu sai" mà không còn mọi câu hiện (ẩn tổng hoặc ẩn 1 câu) -> về "Tất cả".
-  if (view.filter === 'wrong' && !allRevealed) {
-    setResultFilter('all');
-    rerenderResultList();
-  }
-
-  const hasWrong = view.questionsReview.some(q => !q.is_correct);
-  const setSeg = (id, checked, disabled, title) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.toggle('active', checked);
-    el.setAttribute('aria-checked', checked ? 'true' : 'false');
-    el.disabled = !!disabled;
-    if (title) el.title = title; else el.removeAttribute('title');
-  };
-
-  setSeg('exam-reveal-all-hide', !allRevealed, false);
-  setSeg('exam-reveal-all-show', allRevealed, false);
-
-  const filterLocked = !allRevealed;
-  setSeg('exam-filter-all', view.filter === 'all', filterLocked);
-  setSeg('exam-filter-wrong', view.filter === 'wrong', filterLocked || !hasWrong,
-    (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
-
-  const filterGroup = document.getElementById('exam-result-filter');
-  if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
-  const note = document.getElementById('exam-result-filter-note');
-  if (note) note.style.display = filterLocked ? 'block' : 'none';
-}
-
+// function syncRevealControls() {
+//   const box = document.getElementById('exam-result-controls');
+//   if (!box) return;
+//
+//   const view = state.examState.resultView;
+//   const allRevealed = areAllQuestionsRevealed();
+//
+//   // Đang lọc "Câu sai" mà không còn mọi câu hiện (ẩn tổng hoặc ẩn 1 câu) -> về "Tất cả".
+//   if (view.filter === 'wrong' && !allRevealed) {
+//     setResultFilter('all');
+//     rerenderResultList();
+//   }
+//
+//   const hasWrong = view.questionsReview.some(q => !q.is_correct);
+//   const setSeg = (id, checked, disabled, title) => {
+//     const el = document.getElementById(id);
+//     if (!el) return;
+//     el.classList.toggle('active', checked);
+//     el.setAttribute('aria-checked', checked ? 'true' : 'false');
+//     el.disabled = !!disabled;
+//     if (title) el.title = title; else el.removeAttribute('title');
+//   };
+//
+//   setSeg('exam-reveal-all-hide', !allRevealed, false);
+//   setSeg('exam-reveal-all-show', allRevealed, false);
+//
+//   const filterLocked = !allRevealed;
+//   setSeg('exam-filter-all', view.filter === 'all', filterLocked);
+//   setSeg('exam-filter-wrong', view.filter === 'wrong', filterLocked || !hasWrong,
+//     (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
+//
+//   const filterGroup = document.getElementById('exam-result-filter');
+//   if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
+//   const note = document.getElementById('exam-result-filter-note');
+//   if (note) note.style.display = filterLocked ? 'block' : 'none';
+// }
+//
 // Chọn "Ẩn"/"Hiện" cho cả bài: đổi state, vẽ lại danh sách + lưới, đồng bộ điều khiển.
-function onRevealAllChange(flag) {
-  setAllRevealed(flag); // flag=false cũng đặt filter về 'all'
-  rerenderResultList();
-  syncRevealControls();
-}
-
+// function onRevealAllChange(flag) {
+//   setAllRevealed(flag); // flag=false cũng đặt filter về 'all'
+//   rerenderResultList();
+//   syncRevealControls();
+// }
+//
 // Chọn bộ lọc "Tất cả" / "Câu sai" (chỉ có tác dụng khi mọi câu đang hiện).
-function onResultFilterChange(filter) {
-  if (!areAllQuestionsRevealed()) return;
-  setResultFilter(filter);
-  rerenderResultList();
-  syncRevealControls();
-}
-
+// function onResultFilterChange(filter) {
+//   if (!areAllQuestionsRevealed()) return;
+//   setResultFilter(filter);
+//   rerenderResultList();
+//   syncRevealControls();
+// }
+//
 // Nội dung bên trong #exam-review-questions-list: gộp instruction/passage liền kề như cũ.
 function renderResultQuestionsListInner(questionsReview) {
   // Gộp theo subsectionId liền kề — chỉ render 1 khối "Dạng bài" (tiêu đề
@@ -3250,8 +3353,8 @@ function renderResultPassageBox(passageId, sectionId) {
 // 1 khối hiển thị, chỉ khác nhãn trạng thái (statusLabelMap y hệt renderExamCard).
 // ------------------------------------------------------------
 function renderExamResultScreen(attempt, questionsReview) {
-  // Mỗi lần render màn kết quả (nộp xong hoặc "Xem lại") đều reset: ẩn hết đáp án.
-  initResultRevealState(questionsReview);
+  // [TẮT Part B] // Mỗi lần render màn kết quả (nộp xong hoặc "Xem lại") đều reset: ẩn hết đáp án.
+  // initResultRevealState(questionsReview);
 
   switchMainSection('exam-result');
 
@@ -3390,7 +3493,8 @@ function renderExamResultScreen(attempt, questionsReview) {
     `;
   }
 
-  const mainHtml = renderResultControls(questionsReview) + renderResultQuestionsReview(questionsReview);
+  const mainHtml = renderResultQuestionsReview(questionsReview);
+  // [TẮT Part B] const mainHtml = renderResultControls(questionsReview) + renderResultQuestionsReview(questionsReview);
 
   const html = `
     <div class="review-page-header">
@@ -3405,7 +3509,7 @@ function renderExamResultScreen(attempt, questionsReview) {
   `;
 
   zone.innerHTML = html;
-  syncRevealControls();
+  // syncRevealControls();
 }
 
 

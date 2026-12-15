@@ -1755,12 +1755,14 @@ body {
 
 .exam-review-navnum-correct { background: var(--sage); }
 .exam-review-navnum-wrong { background: var(--vermillion); }
-/* Câu đang ẨN đáp án: ô trung tính, không lộ đúng/sai. */
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] ô lưới trung tính
+[ Câu đang ẨN đáp án: ô trung tính, không lộ đúng/sai. ]
 .exam-review-navnum-neutral {
   background: var(--paper-warm);
   border: 1px solid var(--border-md);
   color: var(--ink-soft);
 }
+*/
 
 .exam-review-questions-list {
   display: flex;
@@ -1817,7 +1819,8 @@ body {
 .exam-review-answer-correct { color: var(--sage); }
 .exam-review-answer-wrong { color: var(--vermillion); }
 
-/* Màn Kết quả — câu đang ẨN đáp án: giao diện TRUNG TÍNH (không xanh/đỏ) để không lộ đúng/sai. */
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] giao diện câu ẩn + nút reveal
+[ Màn Kết quả — câu đang ẨN đáp án: giao diện TRUNG TÍNH (không xanh/đỏ) để không lộ đúng/sai. ]
 .exam-review-yourpick {
   font-size: 14px;
   font-weight: 500;
@@ -1834,7 +1837,7 @@ body {
   background: var(--paper-warm);
 }
 
-/* Lựa chọn ở màn Kết quả không tương tác — bỏ viền xanh khi rê chuột của .exam-choice-btn:hover. */
+[ Lựa chọn ở màn Kết quả không tương tác — bỏ viền xanh khi rê chuột của .exam-choice-btn:hover. ]
 .exam-review-choice:hover { border-color: var(--border-md); }
 .exam-review-choice.exam-review-choice-picked:hover { border-color: var(--ink-soft); }
 .exam-review-choice-correct:hover,
@@ -1866,6 +1869,7 @@ body {
 @media (max-width: 640px) {
   .exam-review-reveal-btn { min-height: 36px; padding: 6px 14px; }
 }
+*/
 
 .exam-review-feedback {
   margin-top: 12px;
@@ -2124,9 +2128,10 @@ body {
   .practice-level-banner { flex-direction: column; align-items: flex-start; }
 }
 
-/* ============================================================
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] thanh điều khiển
+[ ============================================================
    MÀN KẾT QUẢ — thanh điều khiển ẩn/hiện đáp án + bộ lọc "Câu sai"
-   ============================================================ */
+   ============================================================ ]
 .exam-result-controls {
   display: flex;
   align-items: center;
@@ -2175,7 +2180,7 @@ body {
   color: #fff;
 }
 
-/* Bộ lọc bị khóa (đáp án đang ẩn) hoặc nút không dùng được (không có câu sai) */
+[ Bộ lọc bị khóa (đáp án đang ẩn) hoặc nút không dùng được (không có câu sai) ]
 .exam-result-seg.is-locked { opacity: 0.5; }
 .exam-result-seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -2190,3 +2195,4 @@ body {
   .exam-result-controls-group { flex-wrap: wrap; }
   .exam-result-seg-btn { min-height: 36px; }
 }
+*/
