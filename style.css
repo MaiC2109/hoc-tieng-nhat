@@ -1059,6 +1059,12 @@ body {
   max-width: 1300px;
 }
 
+/* Căn giữa 2 tab "Ôn tập từ vựng" / "Đề cần làm lại" để không nhảy vị trí khi
+   khung đổi bề rộng giữa 2 tab (700px <-> review-wide 1300px). */
+.review-tabs-bar {
+  justify-content: center;
+}
+
 .exam-grid .exam-card {
   margin-bottom: 0;
   /* Card trong grid hẹp hơn nhiều so với list 1 cột cũ (700px) — nếu giữ
