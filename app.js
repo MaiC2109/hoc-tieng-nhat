@@ -2217,7 +2217,8 @@ function setActiveReviewTab(tabKey) {
 //  dùng chung #review-zone với các tab Review khác.
 // ============================================================
 
-// Mở tab "Câu hỏi hay sai" — gọi từ nút tab trong index.html
+// Mở tab "Câu hỏi hay sai" — gọi từ nút tab trong index.html.
+// Chỉ câu thuộc cấp HIỆN TẠI (question_bank.jlpt_level, server); badge cũng đếm theo cấp đó.
 async function openMistakeReview() {
   stopAllAudio();
   switchMainSection('review');
@@ -2465,7 +2466,9 @@ function renderMistakeQuizSummary() {
   updateMistakeReviewBadge();
 }
 
-// Mở tab "Đề cần làm lại" — gọi từ nút tab trong index.html
+// Mở tab "Đề cần làm lại" — gọi từ nút tab trong index.html.
+// Luôn lọc theo cấp HIỆN TẠI của học viên (exams.jlpt_level, server), không phụ
+// thuộc cấp đang xem ở Luyện đề; đề cấp thấp luyện tự do không có next_retry_date nên không vào đây.
 async function openExamRetryReview() {
   stopAllAudio();
   setActiveReviewTab('examretry'); // đổi nút tab active, ẩn khối streak, nới rộng khung

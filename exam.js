@@ -422,7 +422,9 @@ function renderPracticeTestList() {
 // ------------------------------------------------------------
 // Bước 5 — Tab "History": TOÀN BỘ exam_attempts đã nộp của user hiện tại
 // (không chỉ attempt mới nhất mỗi đề như tab "Hiện tại"), lọc theo
-// khoảng ngày submitted_at nếu có chọn filter.
+// khoảng ngày submitted_at nếu có chọn filter. Chỉ gồm đề thuộc cấp độ ĐANG XEM
+// (getExamViewLevel(), lọc server qua exams!inner.jlpt_level); xem lại một attempt
+// cụ thể (theo id) thì không lọc cấp.
 // ------------------------------------------------------------
 async function loadExamHistory() {
   const hState = state.examState.historyState;
