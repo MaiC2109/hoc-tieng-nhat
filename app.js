@@ -1973,8 +1973,9 @@ async function updateMistakeReviewBadge() {
 
     const { count, error } = await supabaseClient
       .from('question_mistake_tracker')
-      .select('id', { count: 'exact', head: true })
+      .select('id, question_bank!inner(jlpt_level)', { count: 'exact', head: true })
       .eq('user_id', state.currentUser.id)
+      .eq('question_bank.jlpt_level', getCurrentLevel()) // chỉ câu thuộc cấp HIỆN TẠI
       .lte('due_date', today);
 
     if (error) throw error;
@@ -2241,8 +2242,9 @@ async function openMistakeReview() {
 
     const { data: rows, error } = await supabaseClient
       .from('question_mistake_tracker')
-      .select('id, question_id, wrong_count, due_date, question_bank ( id, question_type, question_text, audio_url, choices, correct_answer, explanation )')
+      .select('id, question_id, wrong_count, due_date, question_bank!inner ( id, question_type, question_text, audio_url, choices, correct_answer, explanation, jlpt_level )')
       .eq('user_id', state.currentUser.id)
+      .eq('question_bank.jlpt_level', getCurrentLevel()) // chỉ câu thuộc cấp HIỆN TẠI (cột thật: jlpt_level)
       .lte('due_date', today);
 
     if (error) throw error;
@@ -2489,8 +2491,9 @@ async function openExamRetryReview() {
     // phạm vi module Luyện đề, không phải vocab.
     const { data: rows, error } = await supabaseClient
       .from('exam_attempts')
-      .select('id, exam_id, attempt_number, total_score, total_possible, next_retry_date, exams ( id, title, pass_threshold_pct )')
+      .select('id, exam_id, attempt_number, total_score, total_possible, next_retry_date, exams!inner ( id, title, pass_threshold_pct, jlpt_level )')
       .eq('user_id', state.currentUser.id)
+      .eq('exams.jlpt_level', getCurrentLevel()) // chỉ đề thuộc cấp HIỆN TẠI (cột thật: jlpt_level)
       .eq('status', 'needs_retry')
       .lte('next_retry_date', today)
       .order('next_retry_date', { ascending: true });
