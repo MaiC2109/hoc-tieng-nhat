@@ -2787,17 +2787,30 @@ function getVisibleQuestionIds() {
 // Render lưới tổng quan tất cả câu hỏi, tô xanh (đúng) / đỏ (sai hoặc chưa
 // trả lời) — click nhảy xuống đúng câu đó trong danh sách chi tiết bên dưới.
 // ------------------------------------------------------------
-function renderResultQuestionsGrid(questionsReview) {
-  const cellsHtml = questionsReview.map(q => {
-    const cls = q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong';
+// Câu đang ẨN -> ô trung tính (không lộ đúng/sai); câu đang HIỆN -> xanh/đỏ như cũ.
+// Ô không có title/aria nói đúng/sai.
+function buildResultGridCells(questionsReview) {
+  return questionsReview.map(q => {
+    const cls = !isQuestionRevealed(q.examQuestionId)
+      ? 'exam-review-navnum-neutral'
+      : (q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong');
     return `
       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToReviewQuestion('${q.examQuestionId}')">
         ${q.globalNumber}
       </button>
     `;
   }).join('');
+}
 
-  return `<div class="exam-review-navnum-grid">${cellsHtml}</div>`;
+function renderResultQuestionsGrid(questionsReview) {
+  return `<div class="exam-review-navnum-grid">${buildResultGridCells(questionsReview)}</div>`;
+}
+
+// Vẽ lại riêng lưới số câu ở sidebar theo state hiện tại (không render lại cả màn).
+function refreshResultGrid() {
+  const grid = document.querySelector('#exam-result-zone .exam-review-navnum-grid');
+  if (!grid) return;
+  grid.innerHTML = buildResultGridCells(state.examState.resultView.questionsReview);
 }
 
 function scrollToReviewQuestion(examQuestionId) {
@@ -2960,6 +2973,7 @@ function onToggleQuestionReveal(examQuestionId) {
 
   const main = document.querySelector('#exam-result-zone .exam-result-main');
   if (main) main.innerHTML = renderResultQuestionsReview(state.examState.resultView.questionsReview);
+  refreshResultGrid();
 }
 
 function renderResultQuestionsReview(questionsReview) {

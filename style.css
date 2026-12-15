@@ -1755,6 +1755,12 @@ body {
 
 .exam-review-navnum-correct { background: var(--sage); }
 .exam-review-navnum-wrong { background: var(--vermillion); }
+/* Câu đang ẨN đáp án: ô trung tính, không lộ đúng/sai. */
+.exam-review-navnum-neutral {
+  background: var(--paper-warm);
+  border: 1px solid var(--border-md);
+  color: var(--ink-soft);
+}
 
 .exam-review-questions-list {
   display: flex;
