@@ -2123,3 +2123,70 @@ body {
 @media (max-width: 640px) {
   .practice-level-banner { flex-direction: column; align-items: flex-start; }
 }
+
+/* ============================================================
+   MÀN KẾT QUẢ — thanh điều khiển ẩn/hiện đáp án + bộ lọc "Câu sai"
+   ============================================================ */
+.exam-result-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-bottom: 8px;
+}
+
+.exam-result-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exam-result-controls-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.exam-result-seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--paper-warm);
+  border-radius: 20px;
+}
+
+.exam-result-seg-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-result-seg-btn:hover:not(:disabled):not(.active) { background: rgba(255, 255, 255, 0.7); }
+
+.exam-result-seg-btn.active {
+  background: var(--ink);
+  color: #fff;
+}
+
+/* Bộ lọc bị khóa (đáp án đang ẩn) hoặc nút không dùng được (không có câu sai) */
+.exam-result-seg.is-locked { opacity: 0.5; }
+.exam-result-seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.exam-result-filter-note {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--ink-mute);
+}
+
+@media (max-width: 640px) {
+  .exam-result-controls { gap: 8px 14px; }
+  .exam-result-controls-group { flex-wrap: wrap; }
+  .exam-result-seg-btn { min-height: 36px; }
+}

@@ -3019,11 +3019,98 @@ function rerenderResultList() {
 
   container.innerHTML = visible.length > 0
     ? renderResultQuestionsListInner(visible)
-    : '<div class="empty-state">Không có câu nào khớp bộ lọc.</div>';
+    : `<div class="empty-state">${view.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`;
 
   restoreReviewAudioUI(state.examState.playingReviewAudioId);
   refreshResultGrid();
   window.scrollTo(0, scrollY);
+}
+
+// ------------------------------------------------------------
+// Thanh điều khiển màn Kết quả: "Đáp án: Ẩn | Hiện" (cả bài) + bộ lọc "Tất cả | Câu sai".
+// Đặt trong .exam-result-main, ngay trên tiêu đề "Chi tiết bài làm". Bộ lọc chỉ mở khi
+// mọi câu đang hiện. Trạng thái các nút do syncRevealControls() cập nhật từ state.
+// (Không dùng class .practice-tab-btn vì exam.js toggle class đó ở chỗ khác.)
+// ------------------------------------------------------------
+function renderResultControls(questionsReview) {
+  if (!questionsReview || questionsReview.length === 0) return '';
+
+  return `
+    <div class="exam-result-controls" id="exam-result-controls">
+      <div class="exam-result-controls-group">
+        <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
+        <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
+            onclick="onRevealAllChange(false)">Ẩn</button>
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
+            onclick="onRevealAllChange(true)">Hiện</button>
+        </div>
+      </div>
+      <div class="exam-result-controls-group">
+        <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
+        <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
+            onclick="onResultFilterChange('all')">Tất cả</button>
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
+            onclick="onResultFilterChange('wrong')">Câu sai</button>
+        </div>
+      </div>
+      <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
+    </div>
+  `;
+}
+
+// Cập nhật radio/bộ lọc/disabled/chú thích từ state. Gọi sau mọi thay đổi.
+function syncRevealControls() {
+  const box = document.getElementById('exam-result-controls');
+  if (!box) return;
+
+  const view = state.examState.resultView;
+  const allRevealed = areAllQuestionsRevealed();
+
+  // Đang lọc "Câu sai" mà không còn mọi câu hiện (ẩn tổng hoặc ẩn 1 câu) -> về "Tất cả".
+  if (view.filter === 'wrong' && !allRevealed) {
+    setResultFilter('all');
+    rerenderResultList();
+  }
+
+  const hasWrong = view.questionsReview.some(q => !q.is_correct);
+  const setSeg = (id, checked, disabled, title) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('active', checked);
+    el.setAttribute('aria-checked', checked ? 'true' : 'false');
+    el.disabled = !!disabled;
+    if (title) el.title = title; else el.removeAttribute('title');
+  };
+
+  setSeg('exam-reveal-all-hide', !allRevealed, false);
+  setSeg('exam-reveal-all-show', allRevealed, false);
+
+  const filterLocked = !allRevealed;
+  setSeg('exam-filter-all', view.filter === 'all', filterLocked);
+  setSeg('exam-filter-wrong', view.filter === 'wrong', filterLocked || !hasWrong,
+    (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
+
+  const filterGroup = document.getElementById('exam-result-filter');
+  if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
+  const note = document.getElementById('exam-result-filter-note');
+  if (note) note.style.display = filterLocked ? 'block' : 'none';
+}
+
+// Chọn "Ẩn"/"Hiện" cho cả bài: đổi state, vẽ lại danh sách + lưới, đồng bộ điều khiển.
+function onRevealAllChange(flag) {
+  setAllRevealed(flag); // flag=false cũng đặt filter về 'all'
+  rerenderResultList();
+  syncRevealControls();
+}
+
+// Chọn bộ lọc "Tất cả" / "Câu sai" (chỉ có tác dụng khi mọi câu đang hiện).
+function onResultFilterChange(filter) {
+  if (!areAllQuestionsRevealed()) return;
+  setResultFilter(filter);
+  rerenderResultList();
+  syncRevealControls();
 }
 
 // Nội dung bên trong #exam-review-questions-list: gộp instruction/passage liền kề như cũ.
@@ -3303,7 +3390,7 @@ function renderExamResultScreen(attempt, questionsReview) {
     `;
   }
 
-  const mainHtml = renderResultQuestionsReview(questionsReview);
+  const mainHtml = renderResultControls(questionsReview) + renderResultQuestionsReview(questionsReview);
 
   const html = `
     <div class="review-page-header">
@@ -3318,6 +3405,7 @@ function renderExamResultScreen(attempt, questionsReview) {
   `;
 
   zone.innerHTML = html;
+  syncRevealControls();
 }
 
 
