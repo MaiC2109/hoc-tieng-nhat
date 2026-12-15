@@ -2835,7 +2835,44 @@ function renderResultQuestionDetail(q) {
 
   const normalizedType = (q.question_type || '').trim().toLowerCase();
 
-  if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+  // Câu ẨN: không lộ đúng/sai (không badge, không màu xanh/đỏ, không đáp án đúng,
+  // không feedback) — thẻ câu đúng và câu sai cho ra HTML giống hệt nhau.
+  // Câu HIỆN: giữ nguyên toàn bộ HTML cũ, chỉ thêm nút "Ẩn đáp án".
+  const revealed = isQuestionRevealed(q.examQuestionId);
+  const hasAnswer = q.selected_answer != null && q.selected_answer !== '';
+
+  if (!revealed) {
+    if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+      const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+      const pickedIdx = hasAnswer ? q.choices.indexOf(q.selected_answer) : -1;
+      const pickText = !hasAnswer
+        ? '(Chưa trả lời)'
+        : (pickedIdx >= 0
+          ? `${labels[pickedIdx] || (pickedIdx + 1)}. ${q.choices[pickedIdx]}`
+          : q.selected_answer);
+
+      const optionsHtml = q.choices.map((choiceValue, i) => {
+        const label = labels[i] || (i + 1);
+        const pickedCls = (i === pickedIdx) ? ' exam-review-choice-picked' : '';
+        return `
+          <div class="exam-choice-btn exam-review-choice${pickedCls}">
+            <span class="exam-choice-label">${label}</span>
+            <span class="exam-choice-content">${choiceValue}</span>
+          </div>
+        `;
+      }).join('');
+
+      answerHtml = `
+        <div class="exam-review-yourpick">Bạn chọn: ${pickText}</div>
+        <div class="exam-choices-grid">${optionsHtml}</div>
+      `;
+    } else {
+      // fill_blank và mọi loại khác: chỉ hiện câu trả lời của học viên, trung tính.
+      answerHtml = `
+        <div class="exam-review-yourpick">Bạn chọn: ${hasAnswer ? q.selected_answer : '(Chưa trả lời)'}</div>
+      `;
+    }
+  } else if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
     const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
     const optionsHtml = q.choices.map((choiceValue, i) => {
       const label = labels[i] || (i + 1);
@@ -2865,7 +2902,7 @@ function renderResultQuestionDetail(q) {
     }).join('');
 
     answerHtml = `<div class="exam-choices-grid">${optionsHtml}</div>`;
-  } else if (normalizedType === 'fill_blank') {
+  } else if (revealed && normalizedType === 'fill_blank') {
     const yourAnswerText = (q.selected_answer != null && q.selected_answer !== '')
       ? q.selected_answer
       : '(Chưa trả lời)';
@@ -2880,17 +2917,28 @@ function renderResultQuestionDetail(q) {
     `;
   }
 
-  const feedbackHtml = q.explanation ? `
+  const feedbackHtml = (revealed && q.explanation) ? `
     <div class="exam-review-feedback">💡 Feedback: ${renderFeedbackMarkdown(q.explanation)}</div>
   ` : '';
+
+  // Badge Đúng/Sai chỉ khi câu đang HIỆN.
+  const statusBadgeHtml = revealed ? `
+        <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
+          ${q.is_correct ? 'Đúng' : 'Sai'}
+        </span>` : '';
+
+  // Nút Hiện/Ẩn đáp án của riêng câu này (onToggleQuestionReveal ở dưới).
+  const revealLabel = revealed ? 'Ẩn đáp án' : 'Hiện đáp án';
+  const revealBtnHtml = `
+        <button type="button" class="exam-review-reveal-btn" onclick="onToggleQuestionReveal('${q.examQuestionId}')"
+          aria-label="${revealLabel}" title="${revealLabel}">
+          <i class="ti ${revealed ? 'ti-eye-off' : 'ti-eye'}"></i> ${revealLabel}
+        </button>`;
 
   return `
     <div class="exam-question-block exam-review-question-block" id="review-q-${q.examQuestionId}">
       <div class="exam-question-number">
-        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>
-        <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
-          ${q.is_correct ? 'Đúng' : 'Sai'}
-        </span>
+        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>${statusBadgeHtml}${revealBtnHtml}
       </div>
       <div class="exam-question-content">${q.question_text || ''}</div>
       ${audioBtnHtml}
@@ -2898,6 +2946,20 @@ function renderResultQuestionDetail(q) {
       ${feedbackHtml}
     </div>
   `;
+}
+
+// TẠM (Bước 3): đảo ẩn/hiện 1 câu rồi vẽ lại danh sách câu. Bước 5 sẽ thay bằng
+// bản đầy đủ (đồng bộ nút tổng, lọc, lưới). Dừng audio review trước khi vẽ lại để
+// icon/thanh tiến độ không lệch khỏi audio đang phát.
+function onToggleQuestionReveal(examQuestionId) {
+  toggleQuestionReveal(examQuestionId);
+
+  resetReviewAudioUI(state.examState.playingReviewAudioId);
+  stopCurrentAudio();
+  state.examState.playingReviewAudioId = null;
+
+  const main = document.querySelector('#exam-result-zone .exam-result-main');
+  if (main) main.innerHTML = renderResultQuestionsReview(state.examState.resultView.questionsReview);
 }
 
 function renderResultQuestionsReview(questionsReview) {

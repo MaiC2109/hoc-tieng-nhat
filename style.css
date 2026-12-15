@@ -1811,6 +1811,56 @@ body {
 .exam-review-answer-correct { color: var(--sage); }
 .exam-review-answer-wrong { color: var(--vermillion); }
 
+/* Màn Kết quả — câu đang ẨN đáp án: giao diện TRUNG TÍNH (không xanh/đỏ) để không lộ đúng/sai. */
+.exam-review-yourpick {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.exam-review-choice-picked {
+  border-color: var(--ink-soft);
+  background: var(--paper-warm);
+}
+
+/* Lựa chọn ở màn Kết quả không tương tác — bỏ viền xanh khi rê chuột của .exam-choice-btn:hover. */
+.exam-review-choice:hover { border-color: var(--border-md); }
+.exam-review-choice.exam-review-choice-picked:hover { border-color: var(--ink-soft); }
+.exam-review-choice-correct:hover,
+.exam-review-choice-correct-unselected:hover { border-color: var(--sage); }
+.exam-review-choice-wrong:hover { border-color: var(--vermillion); }
+
+.exam-review-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-md);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-review-reveal-btn:hover { background: var(--paper-warm); color: var(--ink); }
+
+@media (max-width: 640px) {
+  .exam-review-reveal-btn { min-height: 36px; padding: 6px 14px; }
+}
+
 .exam-review-feedback {
   margin-top: 12px;
   padding: 10px 14px;
