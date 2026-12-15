@@ -58,7 +58,11 @@ state.examState = state.examState || {
   playingReviewAudioId: null,    // examQuestionId của audio đang phát ở màn Đáp án (renderResultQuestionDetail),
                                   // dùng để đổi icon play/pause đúng nút — null = không có gì đang phát
   timerActiveSectionId: null,    // section_id đang chạy đồng hồ, dùng để phát hiện khi nào cần khởi động lại timer
-  currentSectionTimerId: null    // id trả về từ setInterval, dùng để clearInterval khi đổi section
+  currentSectionTimerId: null,   // id trả về từ setInterval, dùng để clearInterval khi đổi section
+  // Trạng thái ẩn/hiện đáp án ở màn Kết quả (chỉ trong bộ nhớ, reset mỗi lần render màn kết quả):
+  //   questionsReview: danh sách câu đang xem; revealed: { [examQuestionId]: true } (không có = ẩn);
+  //   filter: 'all' | 'wrong' ('wrong' chỉ có nghĩa khi mọi câu đang hiện)
+  resultView: { questionsReview: [], revealed: {}, filter: 'all' }
 };
 
 // ------------------------------------------------------------
@@ -2720,6 +2724,66 @@ function buildQuestionsReview(flatQuestions, answersByBankId) {
 }
 
 // ------------------------------------------------------------
+// Trạng thái ẩn/hiện đáp án ở màn Kết quả (state.examState.resultView).
+// Các hàm dưới đây CHỈ cập nhật state, không render — phần giao diện nối ở bước sau.
+// ------------------------------------------------------------
+
+// Reset về "ẩn hết, lọc Tất cả" — gọi ở đầu renderExamResultScreen() nên mỗi lần
+// mở/render màn kết quả (kể cả "Xem lại") đều bắt đầu từ trạng thái ẩn.
+function initResultRevealState(questionsReview) {
+  state.examState.resultView = {
+    questionsReview: questionsReview || [],
+    revealed: {},
+    filter: 'all'
+  };
+}
+
+function isQuestionRevealed(examQuestionId) {
+  return !!state.examState.resultView.revealed[examQuestionId];
+}
+
+// true khi có ít nhất 1 câu và MỌI câu đều đang hiện.
+function areAllQuestionsRevealed() {
+  const { questionsReview } = state.examState.resultView;
+  return questionsReview.length > 0 && questionsReview.every(q => isQuestionRevealed(q.examQuestionId));
+}
+
+// flag=true: hiện mọi câu; flag=false: ẩn mọi câu và đặt bộ lọc về 'all'.
+function setAllRevealed(flag) {
+  const view = state.examState.resultView;
+  view.revealed = {};
+  if (flag) {
+    view.questionsReview.forEach(q => { view.revealed[q.examQuestionId] = true; });
+  } else {
+    view.filter = 'all';
+  }
+}
+
+// Đảo ẩn/hiện 1 câu. Không đụng filter (nếu đang 'wrong' mà có câu bị ẩn thì
+// phần giao diện sẽ xử lý ở bước sau).
+function toggleQuestionReveal(examQuestionId) {
+  const view = state.examState.resultView;
+  if (view.revealed[examQuestionId]) {
+    delete view.revealed[examQuestionId];
+  } else {
+    view.revealed[examQuestionId] = true;
+  }
+}
+
+function setResultFilter(filter) {
+  state.examState.resultView.filter = (filter === 'wrong') ? 'wrong' : 'all';
+}
+
+// id các câu đang được liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu
+// !is_correct (không xét revealed, vì lọc "Câu sai" chỉ có nghĩa khi mọi câu đang hiện).
+function getVisibleQuestionIds() {
+  const { questionsReview, filter } = state.examState.resultView;
+  return questionsReview
+    .filter(q => filter !== 'wrong' || !q.is_correct)
+    .map(q => q.examQuestionId);
+}
+
+// ------------------------------------------------------------
 // Render lưới tổng quan tất cả câu hỏi, tô xanh (đúng) / đỏ (sai hoặc chưa
 // trả lời) — click nhảy xuống đúng câu đó trong danh sách chi tiết bên dưới.
 // ------------------------------------------------------------
@@ -2976,6 +3040,9 @@ function renderResultPassageBox(passageId, sectionId) {
 // 1 khối hiển thị, chỉ khác nhãn trạng thái (statusLabelMap y hệt renderExamCard).
 // ------------------------------------------------------------
 function renderExamResultScreen(attempt, questionsReview) {
+  // Mỗi lần render màn kết quả (nộp xong hoặc "Xem lại") đều reset: ẩn hết đáp án.
+  initResultRevealState(questionsReview);
+
   switchMainSection('exam-result');
 
   const zone = document.getElementById('exam-result-zone');
