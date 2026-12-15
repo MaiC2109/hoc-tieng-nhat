@@ -2961,38 +2961,81 @@ function renderResultQuestionDetail(q) {
   `;
 }
 
-// TẠM (Bước 3): đảo ẩn/hiện 1 câu rồi vẽ lại danh sách câu. Bước 5 sẽ thay bằng
-// bản đầy đủ (đồng bộ nút tổng, lọc, lưới). Dừng audio review trước khi vẽ lại để
-// icon/thanh tiến độ không lệch khỏi audio đang phát.
-function onToggleQuestionReveal(examQuestionId) {
-  toggleQuestionReveal(examQuestionId);
+// Khôi phục UI audio (icon play/pause, thanh tiến độ, nút tốc độ) cho audio đang gắn
+// `id` sau khi DOM của nó bị thay. Audio vẫn phát tiếp (không bị dừng khi render lại);
+// nếu phần tử không còn trong DOM (vd đang lọc bỏ câu đó) thì bỏ qua, không lỗi.
+function restoreReviewAudioUI(id) {
+  if (!id || !state.currentAudio || state.examState.playingReviewAudioId !== id) return;
+  if (!document.getElementById(`review-audio-icon-${id}`)) return;
 
-  resetReviewAudioUI(state.examState.playingReviewAudioId);
-  stopCurrentAudio();
-  state.examState.playingReviewAudioId = null;
+  setReviewAudioIcon(id, !state.currentAudio.paused);
+  updateReviewAudioProgress(id);
 
-  const main = document.querySelector('#exam-result-zone .exam-result-main');
-  if (main) main.innerHTML = renderResultQuestionsReview(state.examState.resultView.questionsReview);
-  refreshResultGrid();
+  const rate = state.currentAudio.playbackRate;
+  const speedGroup = document.getElementById(`review-audio-speed-${id}`);
+  if (speedGroup && rate && rate !== 1) {
+    speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => {
+      b.classList.toggle('active', b.textContent.trim() === `${rate}x`);
+    });
+  }
 }
 
-function renderResultQuestionsReview(questionsReview) {
-  if (!questionsReview || questionsReview.length === 0) return '';
+// Đảo ẩn/hiện 1 câu — CẬP NHẬT CỤC BỘ: chỉ thay khối #review-q-<id>, không render lại cả
+// danh sách nên audio của câu/passage khác không bị ảnh hưởng. Không gọi Supabase.
+function onToggleQuestionReveal(examQuestionId) {
+  const view = state.examState.resultView;
+  const q = view.questionsReview.find(x => x.examQuestionId === examQuestionId);
+  if (!q) return;
 
+  toggleQuestionReveal(examQuestionId);
+
+  // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
+  if (view.filter === 'wrong' && !isQuestionRevealed(examQuestionId)) {
+    setResultFilter('all');
+    rerenderResultList();
+  } else {
+    const el = document.getElementById(`review-q-${examQuestionId}`);
+    if (el) {
+      el.outerHTML = renderResultQuestionDetail(q);
+      restoreReviewAudioUI(examQuestionId);
+    }
+    refreshResultGrid();
+  }
+
+  // Đồng bộ radio tổng + bộ lọc (viết ở Bước 6) — chỉ gọi khi đã có.
+  if (typeof syncRevealControls === 'function') syncRevealControls();
+}
+
+// Vẽ lại TOÀN BỘ danh sách câu theo getVisibleQuestionIds() (dùng khi đổi radio tổng/bộ lọc).
+// Giữ vị trí cuộn; audio đang phát vẫn phát tiếp và UI của nó được khôi phục nếu còn trong DOM.
+function rerenderResultList() {
+  const container = document.getElementById('exam-review-questions-list');
+  if (!container) return;
+
+  const scrollY = window.scrollY;
+  const view = state.examState.resultView;
+  const visibleIds = new Set(getVisibleQuestionIds());
+  const visible = view.questionsReview.filter(q => visibleIds.has(q.examQuestionId));
+
+  container.innerHTML = visible.length > 0
+    ? renderResultQuestionsListInner(visible)
+    : '<div class="empty-state">Không có câu nào khớp bộ lọc.</div>';
+
+  restoreReviewAudioUI(state.examState.playingReviewAudioId);
+  refreshResultGrid();
+  window.scrollTo(0, scrollY);
+}
+
+// Nội dung bên trong #exam-review-questions-list: gộp instruction/passage liền kề như cũ.
+function renderResultQuestionsListInner(questionsReview) {
   // Gộp theo subsectionId liền kề — chỉ render 1 khối "Dạng bài" (tiêu đề
   // section + instruction_text, vd 問題1：...) ngay trước nhóm câu đầu tiên
-  // của subsection đó. Render TRƯỚC passage box, đúng thứ tự như màn làm
-  // bài (renderExamTaking: instruction box rồi mới tới passage box).
-  //
-  // Gộp theo passage_id liền kề — chỉ render 1 passage box (kèm 1 nút audio
-  // chung) ngay trước nhóm câu đầu tiên thuộc passage đó, giống đúng quy
-  // tắc "chỉ 1 nút audio chung, không lặp" đã áp dụng ở màn làm bài.
-  // Cả 2 đều dùng "liền kề" (so với id ngay trước) chứ không group toàn cục,
-  // vì flatQuestions vốn đã được xếp theo đúng thứ tự sections/subsections/
-  // questions, nên các câu cùng subsection/passage luôn nằm cạnh nhau.
+  // của subsection đó, TRƯỚC passage box (đúng thứ tự màn làm bài). Gộp theo
+  // passage_id liền kề — 1 passage box (kèm 1 nút audio chung) trước nhóm câu đầu
+  // tiên của passage đó. Dùng "liền kề" vì flatQuestions đã xếp theo thứ tự đề.
   let lastSubsectionId = null;
   let lastPassageId = null;
-  const detailsHtml = questionsReview.map(q => {
+  return questionsReview.map(q => {
     let block = '';
     if (q.subsectionId && q.subsectionId !== lastSubsectionId) {
       block += renderResultInstructionBox(q);
@@ -3007,11 +3050,15 @@ function renderResultQuestionsReview(questionsReview) {
     block += renderResultQuestionDetail(q);
     return block;
   }).join('');
+}
+
+function renderResultQuestionsReview(questionsReview) {
+  if (!questionsReview || questionsReview.length === 0) return '';
 
   return `
     <div class="exam-review-section-title">Chi tiết bài làm</div>
-    <div class="exam-review-questions-list">
-      ${detailsHtml}
+    <div class="exam-review-questions-list" id="exam-review-questions-list">
+      ${renderResultQuestionsListInner(questionsReview)}
     </div>
   `;
 }
