@@ -1276,3 +1276,16 @@ body {
   .exam-result-controls-group { flex-wrap: wrap; }
   .exam-result-seg-btn { min-height: 36px; }
 }
+
+/* ── Màn chi tiết kết quả: sidebar (điểm, Lịch làm lại, lưới câu hỏi) tự cuộn riêng ──
+   Sidebar sticky nhưng cao hơn màn hình thì trước đây phải cuộn hết vùng bên phải mới
+   thấy phần dưới. Giới hạn chiều cao theo vùng nhìn thấy + overflow-y:auto, nên rê chuột
+   vào sidebar và cuộn là sidebar cuộn theo; hết sidebar mới chuyển sang cuộn trang
+   (overscroll-behavior mặc định để cuộn nối tiếp, không bị "kẹt"). Ghi đè top:76px của
+   style.css (vốn tính cho header học viên); admin có topbar 56px nằm ngoài vùng cuộn. */
+#result-detail-zone .exam-result-sidebar {
+  top: 16px;
+  max-height: calc(100vh - 56px - 16px - 24px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
