@@ -924,8 +924,8 @@ function renderAdminReviewQuestionBlock(q) {
       }).join('');
 
       answerHtml = `
-        <div class="exam-review-yourpick">Học viên chọn: ${pickText}</div>
         <div class="exam-choices-grid">${optionsHtml}</div>
+        <div class="exam-review-yourpick" style="margin-top:12px; margin-bottom:0;">Học viên chọn: ${pickText}</div>
       `;
     } else {
       answerHtml = `
