@@ -353,7 +353,11 @@ const resultDetailState = {
   attempt: null,
   questionsReview: [],
   passagesMap: {},        // { [passage_id]: passage row } cho câu Đọc hiểu/Ngữ pháp dùng chung đoạn văn
-  answerFilter: 'all', // 'all' | 'correct' | 'wrong'
+  answerFilter: 'all', // [Cũ] 'all' | 'correct' | 'wrong' — không còn dùng sau Part B (xem revealed/filter)
+  // Ẩn/hiện đáp án (Part B, port từ exam.js): revealed = { [examQuestionId]: true } (không có = ẩn);
+  // filter = 'all' | 'wrong' ('wrong' chỉ có nghĩa khi mọi câu đang hiện). Chỉ trong bộ nhớ, reset mỗi lần mở 1 attempt.
+  revealed: {},
+  filter: 'all',
   playingAudioId: null     // id (examQuestionId hoặc "passage-<id>") của audio đang gắn ở màn chi tiết
 };
 
@@ -580,6 +584,7 @@ async function openResultDetail(attemptId) {
     if (!structure) {
       resultDetailState.attempt = attempt;
       resultDetailState.questionsReview = [];
+      initAdminRevealState();
       renderAdminResultDetail();
       return;
     }
@@ -612,6 +617,7 @@ async function openResultDetail(attemptId) {
     resultDetailState.attempt = attempt;
     resultDetailState.questionsReview = buildAdminQuestionsReview(flatQuestions, answersByBankId);
     resultDetailState.answerFilter = 'all';
+    initAdminRevealState();
     renderAdminResultDetail();
   } catch (err) {
     console.error('Lỗi không xác định khi tải chi tiết:', err);
@@ -619,6 +625,50 @@ async function openResultDetail(attemptId) {
   }
 }
 
+// ------------------------------------------------------------
+// Trạng thái ẩn/hiện đáp án (Part B — port từ exam.js).
+// ------------------------------------------------------------
+function initAdminRevealState() {
+  resultDetailState.revealed = {};
+  resultDetailState.filter = 'all';
+}
+
+function isAdminQuestionRevealed(id) {
+  return !!resultDetailState.revealed[id];
+}
+
+// true khi có ít nhất 1 câu và MỌI câu đều đang hiện.
+function areAllAdminQuestionsRevealed() {
+  const list = resultDetailState.questionsReview || [];
+  return list.length > 0 && list.every(q => isAdminQuestionRevealed(q.examQuestionId));
+}
+
+// flag=true: hiện mọi câu; flag=false: ẩn mọi câu và đặt bộ lọc về 'all'.
+function setAllAdminRevealed(flag) {
+  resultDetailState.revealed = {};
+  if (flag) {
+    (resultDetailState.questionsReview || []).forEach(q => { resultDetailState.revealed[q.examQuestionId] = true; });
+  } else {
+    resultDetailState.filter = 'all';
+  }
+}
+
+function toggleAdminQuestionReveal(id) {
+  if (resultDetailState.revealed[id]) delete resultDetailState.revealed[id];
+  else resultDetailState.revealed[id] = true;
+}
+
+function setAdminResultFilter(filter) {
+  resultDetailState.filter = (filter === 'wrong') ? 'wrong' : 'all';
+}
+
+// Câu đang liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu !is_correct.
+function getAdminVisibleQuestions() {
+  const list = resultDetailState.questionsReview || [];
+  return list.filter(q => resultDetailState.filter !== 'wrong' || !q.is_correct);
+}
+
+// [Cũ — Part B thay bằng radio Ẩn/Hiện + lọc "Câu sai"; giữ lại, không còn được gọi]
 function setResultAnswerFilter(filterValue) {
   // Đổi filter Đúng/Sai -> render lại toàn bộ danh sách câu, làm mất DOM
   // của nút/progress đang gắn audio -> dừng trước để tránh audio phát
@@ -699,17 +749,29 @@ async function saveAttemptRetryInfo(attemptId) {
 }
 
 // Lưới tổng quan tất cả câu — copy renderResultQuestionsGrid() từ exam.js.
-function renderAdminReviewGrid(questionsReview) {
-  const cellsHtml = questionsReview.map(q => {
-    const cls = q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong';
+// Câu đang ẨN -> ô trung tính (không lộ đúng/sai); câu đang HIỆN -> xanh/đỏ.
+function buildAdminGridCells(questionsReview) {
+  return questionsReview.map(q => {
+    const cls = !isAdminQuestionRevealed(q.examQuestionId)
+      ? 'exam-review-navnum-neutral'
+      : (q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong');
     return `
       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToAdminReviewQuestion('${q.examQuestionId}')">
         ${q.globalNumber}
       </button>
     `;
   }).join('');
+}
 
-  return `<div class="exam-review-navnum-grid">${cellsHtml}</div>`;
+function renderAdminReviewGrid(questionsReview) {
+  return `<div class="exam-review-navnum-grid">${buildAdminGridCells(questionsReview)}</div>`;
+}
+
+// Vẽ lại riêng lưới số câu ở sidebar theo state (không render lại cả màn).
+function refreshAdminReviewGrid() {
+  const grid = document.querySelector('#result-detail-zone .exam-review-navnum-grid');
+  if (!grid) return;
+  grid.innerHTML = buildAdminGridCells(resultDetailState.questionsReview || []);
 }
 
 function scrollToAdminReviewQuestion(examQuestionId) {
@@ -831,40 +893,47 @@ function renderAdminReviewAudioControls(id, url) {
   `;
 }
 
-function renderAdminReviewQuestionDetail(q, prevQuestion) {
+// Khối câu hỏi (không gồm "Dạng bài"/đoạn văn) — thay riêng được bằng outerHTML khi
+// đổi ẩn/hiện 1 câu mà không đụng audio của instruction/passage ngay phía trên.
+// Câu ẨN: không lộ đúng/sai (không badge, không màu, không đáp án đúng, không feedback) —
+// thẻ câu đúng và câu sai cho ra HTML giống hệt nhau. Câu HIỆN: HTML cũ + nút "Ẩn đáp án".
+function renderAdminReviewQuestionBlock(q) {
   let answerHtml = '';
   const normalizedType = (q.question_type || '').trim().toLowerCase();
+  const revealed = isAdminQuestionRevealed(q.examQuestionId);
+  const hasAnswer = q.selected_answer != null && q.selected_answer !== '';
 
-  // "Dạng bài" (instruction_text của subsection) — dedup: chỉ hiện khi
-  // khác subsection với câu ngay trước đó.
-  let instructionHtml = '';
-  if (q.instruction_text && q.subsectionId !== prevQuestion?.subsectionId) {
-    instructionHtml = `
-      <div class="exam-instruction-box">
-        <div class="exam-instruction-text">${q.instruction_text}</div>
-        ${renderAdminReviewAudioControls(`subsection-${q.subsectionId}`, q.subsectionAudioUrl)}
-      </div>
-    `;
-  }
+  if (!revealed) {
+    if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+      const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+      const pickedIdx = hasAnswer ? q.choices.indexOf(q.selected_answer) : -1;
+      const pickText = !hasAnswer
+        ? '(Chưa trả lời)'
+        : (pickedIdx >= 0
+          ? `${labels[pickedIdx] || (pickedIdx + 1)}. ${q.choices[pickedIdx]}`
+          : q.selected_answer);
 
-  // Passage (đoạn văn dùng chung cho nhiều câu, vd Đọc hiểu/Ngữ pháp) —
-  // trước đây results.js select sẵn passage_id nhưng chưa từng fetch/render,
-  // nên màn admin luôn thiếu đoạn văn. Chỉ hiện 1 lần khi khác câu ngay
-  // trước đó (tránh lặp lại đoạn văn dài cho mỗi câu cùng nhóm).
-  let passageHtml = '';
-  if (q.passage_id && q.passage_id !== prevQuestion?.passage_id) {
-    const passage = resultDetailState.passagesMap[q.passage_id];
-    if (passage) {
-      passageHtml = `
-        <div class="exam-passage-box">
-          ${renderAdminReviewAudioControls(`passage-${q.passage_id}`, passage.audio_url)}
-          ${passage.content ? `<div class="exam-passage-content">${passage.content}</div>` : ''}
-        </div>
+      const optionsHtml = q.choices.map((choiceValue, i) => {
+        const label = labels[i] || (i + 1);
+        const pickedCls = (i === pickedIdx) ? ' exam-review-choice-picked' : '';
+        return `
+          <div class="exam-choice-btn exam-review-choice${pickedCls}">
+            <span class="exam-choice-label">${label}</span>
+            <span class="exam-choice-content">${choiceValue}</span>
+          </div>
+        `;
+      }).join('');
+
+      answerHtml = `
+        <div class="exam-review-yourpick">Học viên chọn: ${pickText}</div>
+        <div class="exam-choices-grid">${optionsHtml}</div>
+      `;
+    } else {
+      answerHtml = `
+        <div class="exam-review-yourpick">Học viên chọn: ${hasAnswer ? q.selected_answer : '(Chưa trả lời)'}</div>
       `;
     }
-  }
-
-  if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+  } else if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
     const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
     const optionsHtml = q.choices.map((choiceValue, i) => {
       const label = labels[i] || (i + 1);
@@ -895,9 +964,7 @@ function renderAdminReviewQuestionDetail(q, prevQuestion) {
 
     answerHtml = `<div class="exam-choices-grid">${optionsHtml}</div>`;
   } else if (normalizedType === 'fill_blank') {
-    const yourAnswerText = (q.selected_answer != null && q.selected_answer !== '')
-      ? q.selected_answer
-      : '(Chưa trả lời)';
+    const yourAnswerText = hasAnswer ? q.selected_answer : '(Chưa trả lời)';
 
     answerHtml = `
       <div class="exam-review-fillblank">
@@ -909,19 +976,26 @@ function renderAdminReviewQuestionDetail(q, prevQuestion) {
     `;
   }
 
-  const feedbackHtml = q.explanation ? `
+  const feedbackHtml = (revealed && q.explanation) ? `
     <div class="exam-review-feedback">💡 Feedback:<br>${renderFeedbackMarkdown(q.explanation)}</div>
   ` : '';
 
-  return `
-    ${instructionHtml}
-    ${passageHtml}
-    <div class="exam-question-block exam-review-question-block" id="admin-review-q-${q.examQuestionId}">
-      <div class="exam-question-number">
-        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>
+  const statusBadgeHtml = revealed ? `
         <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
           ${q.is_correct ? 'Đúng' : 'Sai'}
-        </span>
+        </span>` : '';
+
+  const revealLabel = revealed ? 'Ẩn đáp án' : 'Hiện đáp án';
+  const revealBtnHtml = `
+        <button type="button" class="exam-review-reveal-btn" onclick="onToggleAdminQuestionReveal('${q.examQuestionId}')"
+          aria-label="${revealLabel}" title="${revealLabel}">
+          <i class="ti ${revealed ? 'ti-eye-off' : 'ti-eye'}"></i> ${revealLabel}
+        </button>`;
+
+  return `
+    <div class="exam-question-block exam-review-question-block" id="admin-review-q-${q.examQuestionId}">
+      <div class="exam-question-number">
+        Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>${statusBadgeHtml}${revealBtnHtml}
       </div>
       <div class="exam-question-content">${q.question_text || ''}</div>
       ${renderAdminReviewAudioControls(q.examQuestionId, q.audio_url)}
@@ -929,6 +1003,179 @@ function renderAdminReviewQuestionDetail(q, prevQuestion) {
       ${feedbackHtml}
     </div>
   `;
+}
+
+function renderAdminReviewQuestionDetail(q, prevQuestion) {
+  // "Dạng bài" (instruction_text của subsection) — dedup: chỉ hiện khi
+  // khác subsection với câu ngay trước đó.
+  let instructionHtml = '';
+  if (q.instruction_text && q.subsectionId !== prevQuestion?.subsectionId) {
+    instructionHtml = `
+      <div class="exam-instruction-box">
+        <div class="exam-instruction-text">${q.instruction_text}</div>
+        ${renderAdminReviewAudioControls(`subsection-${q.subsectionId}`, q.subsectionAudioUrl)}
+      </div>
+    `;
+  }
+
+  // Passage (đoạn văn dùng chung) — chỉ hiện 1 lần khi khác câu ngay trước đó.
+  let passageHtml = '';
+  if (q.passage_id && q.passage_id !== prevQuestion?.passage_id) {
+    const passage = resultDetailState.passagesMap[q.passage_id];
+    if (passage) {
+      passageHtml = `
+        <div class="exam-passage-box">
+          ${renderAdminReviewAudioControls(`passage-${q.passage_id}`, passage.audio_url)}
+          ${passage.content ? `<div class="exam-passage-content">${passage.content}</div>` : ''}
+        </div>
+      `;
+    }
+  }
+
+  return `
+    ${instructionHtml}
+    ${passageHtml}
+    ${renderAdminReviewQuestionBlock(q)}
+  `;
+}
+
+// Khôi phục UI audio (icon, tiến độ, nút tốc độ) cho audio đang gắn `id` sau khi DOM của nó
+// bị thay. Audio vẫn phát tiếp; nếu phần tử không còn trong DOM thì bỏ qua.
+function restoreAdminReviewAudioUI(id) {
+  if (!id || !adminReviewAudio || resultDetailState.playingAudioId !== id) return;
+  if (!document.getElementById(`admin-review-audio-icon-${id}`)) return;
+
+  setAdminReviewAudioIcon(id, !adminReviewAudio.paused);
+  updateAdminReviewAudioProgress(id);
+
+  const rate = adminReviewAudio.playbackRate;
+  const speedGroup = document.getElementById(`admin-review-audio-speed-${id}`);
+  if (speedGroup && rate && rate !== 1) {
+    speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => {
+      b.classList.toggle('active', b.textContent.trim() === `${rate}x`);
+    });
+  }
+}
+
+// Đảo ẩn/hiện 1 câu — CẬP NHẬT CỤC BỘ: chỉ thay khối #admin-review-q-<id>, audio của
+// instruction/passage/câu khác không bị ảnh hưởng. Không gọi Supabase.
+function onToggleAdminQuestionReveal(id) {
+  const q = (resultDetailState.questionsReview || []).find(x => x.examQuestionId === id);
+  if (!q) return;
+
+  toggleAdminQuestionReveal(id);
+
+  // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
+  if (resultDetailState.filter === 'wrong' && !isAdminQuestionRevealed(id)) {
+    setAdminResultFilter('all');
+    rerenderAdminResultList();
+  } else {
+    const el = document.getElementById(`admin-review-q-${id}`);
+    if (el) {
+      el.outerHTML = renderAdminReviewQuestionBlock(q);
+      restoreAdminReviewAudioUI(id);
+    }
+    refreshAdminReviewGrid();
+  }
+  syncAdminRevealControls();
+}
+
+// Vẽ lại TOÀN BỘ danh sách câu theo bộ lọc (dùng khi đổi radio tổng/bộ lọc). Giữ vị trí cuộn
+// của vùng cuộn (.admin-content); audio đang phát vẫn phát tiếp, UI được khôi phục nếu còn trong DOM.
+function rerenderAdminResultList() {
+  const container = document.getElementById('admin-review-questions-list');
+  if (!container) return;
+
+  const scroller = document.querySelector('.admin-content');
+  const scrollTop = scroller ? scroller.scrollTop : 0;
+
+  const visible = getAdminVisibleQuestions();
+  container.innerHTML = visible.length > 0
+    ? renderAdminReviewQuestionsList(visible)
+    : `<div class="empty-state">${resultDetailState.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`;
+
+  restoreAdminReviewAudioUI(resultDetailState.playingAudioId);
+  refreshAdminReviewGrid();
+  if (scroller) scroller.scrollTop = scrollTop;
+}
+
+// ------------------------------------------------------------
+// Thanh điều khiển: "Đáp án: Ẩn | Hiện" (cả bài) + bộ lọc "Tất cả | Câu sai" (chỉ mở khi mọi câu hiện).
+// ------------------------------------------------------------
+function renderAdminRevealControls(questionsReview) {
+  if (!questionsReview || questionsReview.length === 0) return '';
+
+  return `
+    <div class="exam-result-controls" id="exam-result-controls">
+      <div class="exam-result-controls-group">
+        <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
+        <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
+            onclick="onAdminRevealAllChange(false)">Ẩn</button>
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
+            onclick="onAdminRevealAllChange(true)">Hiện</button>
+        </div>
+      </div>
+      <div class="exam-result-controls-group">
+        <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
+        <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
+            onclick="onAdminResultFilterChange('all')">Tất cả</button>
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
+            onclick="onAdminResultFilterChange('wrong')">Câu sai</button>
+        </div>
+      </div>
+      <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
+    </div>
+  `;
+}
+
+function syncAdminRevealControls() {
+  if (!document.getElementById('exam-result-controls')) return;
+
+  const allRevealed = areAllAdminQuestionsRevealed();
+
+  // Đang lọc "Câu sai" mà không còn mọi câu hiện -> về "Tất cả".
+  if (resultDetailState.filter === 'wrong' && !allRevealed) {
+    setAdminResultFilter('all');
+    rerenderAdminResultList();
+  }
+
+  const hasWrong = (resultDetailState.questionsReview || []).some(q => !q.is_correct);
+  const setSeg = (id, checked, disabled, title) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('active', checked);
+    el.setAttribute('aria-checked', checked ? 'true' : 'false');
+    el.disabled = !!disabled;
+    if (title) el.title = title; else el.removeAttribute('title');
+  };
+
+  setSeg('exam-reveal-all-hide', !allRevealed, false);
+  setSeg('exam-reveal-all-show', allRevealed, false);
+
+  const filterLocked = !allRevealed;
+  setSeg('exam-filter-all', resultDetailState.filter === 'all', filterLocked);
+  setSeg('exam-filter-wrong', resultDetailState.filter === 'wrong', filterLocked || !hasWrong,
+    (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
+
+  const filterGroup = document.getElementById('exam-result-filter');
+  if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
+  const note = document.getElementById('exam-result-filter-note');
+  if (note) note.style.display = filterLocked ? 'block' : 'none';
+}
+
+function onAdminRevealAllChange(flag) {
+  setAllAdminRevealed(flag);
+  rerenderAdminResultList();
+  syncAdminRevealControls();
+}
+
+function onAdminResultFilterChange(filter) {
+  if (!areAllAdminQuestionsRevealed()) return;
+  setAdminResultFilter(filter);
+  rerenderAdminResultList();
+  syncAdminRevealControls();
 }
 
 // Toggle filter Đúng/Sai (yêu cầu mới ở admin — "có thì càng tốt, tái
@@ -1097,16 +1344,16 @@ function renderAdminResultDetail() {
 
   let mainHtml = '';
   if (questionsReview.length > 0) {
-    const filtered = questionsReview.filter(q => {
-      if (resultDetailState.answerFilter === 'correct') return q.is_correct;
-      if (resultDetailState.answerFilter === 'wrong') return !q.is_correct;
-      return true;
-    });
+    // Part B: thanh điều khiển ẩn/hiện + lọc "Câu sai" thay cho thanh lọc Tất cả/Đúng/Sai cũ
+    // (renderAdminAnswerFilterBar/setResultAnswerFilter còn trong file, không còn được gọi).
+    const visible = getAdminVisibleQuestions();
     mainHtml = `
+      ${renderAdminRevealControls(questionsReview)}
       <div class="exam-review-section-title">Chi tiết bài làm</div>
-      ${renderAdminAnswerFilterBar(questionsReview)}
-      <div class="exam-review-questions-list">
-        ${renderAdminReviewQuestionsList(filtered)}
+      <div class="exam-review-questions-list" id="admin-review-questions-list">
+        ${visible.length > 0
+          ? renderAdminReviewQuestionsList(visible)
+          : `<div class="empty-state">${resultDetailState.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`}
       </div>
     `;
   }
@@ -1122,4 +1369,8 @@ function renderAdminResultDetail() {
       <div class="exam-result-main">${mainHtml}</div>
     </div>
   `;
+
+  // Đồng bộ nút radio/bộ lọc theo state (state được giữ khi render lại, vd sau khi Lưu lịch làm lại).
+  syncAdminRevealControls();
+  restoreAdminReviewAudioUI(resultDetailState.playingAudioId);
 }

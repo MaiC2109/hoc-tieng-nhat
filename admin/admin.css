@@ -1157,3 +1157,122 @@ body {
 .question-picker-tag.has-feedback { background:#e1f5ee; color:#0f6e56; }
 .question-picker-tag.has-audio { background:#eaf1fb; color:#1f5aa8; }
 
+
+/* ============================================================
+   MÀN CHI TIẾT KẾT QUẢ (admin) — ẩn/hiện đáp án (Part B, port từ style.css học viên)
+   Khai báo ở đây để admin không phụ thuộc vào việc style.css gốc còn giữ các rule này.
+   ============================================================ */
+.exam-review-navnum-neutral {
+  background: var(--paper-warm);
+  border: 1px solid var(--border-md);
+  color: var(--ink-soft);
+}
+
+.exam-review-yourpick {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.exam-review-choice-picked {
+  border-color: var(--ink-soft);
+  background: var(--paper-warm);
+}
+
+/* Lựa chọn ở màn Kết quả không tương tác — bỏ viền xanh khi rê chuột của .exam-choice-btn:hover. */
+.exam-review-choice:hover { border-color: var(--border-md); }
+.exam-review-choice.exam-review-choice-picked:hover { border-color: var(--ink-soft); }
+.exam-review-choice-correct:hover,
+.exam-review-choice-correct-unselected:hover { border-color: var(--sage); }
+.exam-review-choice-wrong:hover { border-color: var(--vermillion); }
+
+.exam-review-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-md);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-review-reveal-btn:hover { background: var(--paper-warm); color: var(--ink); }
+
+.exam-result-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-bottom: 8px;
+}
+
+.exam-result-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exam-result-controls-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.exam-result-seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--paper-warm);
+  border-radius: 20px;
+}
+
+.exam-result-seg-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-result-seg-btn:hover:not(:disabled):not(.active) { background: rgba(255, 255, 255, 0.7); }
+
+.exam-result-seg-btn.active {
+  background: var(--ink);
+  color: #fff;
+}
+
+.exam-result-seg.is-locked { opacity: 0.5; }
+.exam-result-seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.exam-result-filter-note {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--ink-mute);
+}
+
+@media (max-width: 640px) {
+  .exam-review-reveal-btn { min-height: 36px; padding: 6px 14px; }
+  .exam-result-controls { gap: 8px 14px; }
+  .exam-result-controls-group { flex-wrap: wrap; }
+  .exam-result-seg-btn { min-height: 36px; }
+}
