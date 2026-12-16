@@ -759,7 +759,9 @@ function startUI() {
   // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
   if (state.currentUser) {
     updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
-    loadStreakData(state.currentUser.id);
+    // Streak đang ẩn (P4): bỏ qua ~3 truy vấn đọc khi UI không hiển thị. Bật lại: xóa `hidden` của
+    // #streak-feature-wrap trong index.html là tự tải lại — không cần sửa code.
+    if (isStreakUiVisible()) loadStreakData(state.currentUser.id);
     // Đẩy 1 lần dữ liệu SRS cũ (đã có sẵn trong localStorage từ trước khi
     // có tính năng sync) lên Supabase — best-effort, không chặn UI, tự
     // đánh dấu đã chạy qua SR_SYNCED_FLAG_KEY nên chỉ thực sự gọi Supabase
@@ -780,6 +782,14 @@ function escapeHtmlSafe(str) {
 // ============================================================
 //  STREAK (chuỗi ngày học liên tiếp)
 // ============================================================
+
+// Giao diện Streak đang ẩn (xem #streak-feature-wrap trong index.html). loadStreakData() chỉ ĐỌC dữ
+// liệu để hiển thị nên được bỏ qua khi ẩn; việc GHI dữ liệu hoạt động (vocab_review_log,
+// quiz_attempts, study_sessions) nằm ở nơi khác và vẫn chạy bình thường để tích lũy.
+function isStreakUiVisible() {
+  const wrap = document.getElementById('streak-feature-wrap');
+  return !wrap || !wrap.hidden; // không có wrapper (HTML cũ) -> coi như đang hiện
+}
 
 // computeStreakFromDates() và computeBestStreak() giờ nằm ở streak-utils.js
 // (hàm thuần, dùng chung với admin.js) — file đó PHẢI được load TRƯỚC
