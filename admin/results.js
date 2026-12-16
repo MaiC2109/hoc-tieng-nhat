@@ -355,7 +355,7 @@ const resultDetailState = {
   passagesMap: {},        // { [passage_id]: passage row } cho câu Đọc hiểu/Ngữ pháp dùng chung đoạn văn
   answerFilter: 'all', // [Cũ] 'all' | 'correct' | 'wrong' — không còn dùng sau Part B (xem revealed/filter)
   // Ẩn/hiện đáp án (Part B, port từ exam.js): revealed = { [examQuestionId]: true } (không có = ẩn);
-  // filter = 'all' | 'wrong' ('wrong' chỉ có nghĩa khi mọi câu đang hiện). Chỉ trong bộ nhớ, reset mỗi lần mở 1 attempt.
+  // filter = 'all' | 'wrong' (độc lập với ẩn/hiện). Chỉ trong bộ nhớ, reset mỗi lần mở 1 attempt.
   revealed: {},
   filter: 'all',
   playingAudioId: null     // id (examQuestionId hoặc "passage-<id>") của audio đang gắn ở màn chi tiết
@@ -637,20 +637,19 @@ function isAdminQuestionRevealed(id) {
   return !!resultDetailState.revealed[id];
 }
 
-// true khi có ít nhất 1 câu và MỌI câu đều đang hiện.
+// true khi có ít nhất 1 câu ĐANG LIỆT KÊ (theo bộ lọc) và mọi câu đó đều đang hiện.
 function areAllAdminQuestionsRevealed() {
-  const list = resultDetailState.questionsReview || [];
+  const list = getAdminVisibleQuestions();
   return list.length > 0 && list.every(q => isAdminQuestionRevealed(q.examQuestionId));
 }
 
-// flag=true: hiện mọi câu; flag=false: ẩn mọi câu và đặt bộ lọc về 'all'.
+// Hiện/ẩn đáp án cho các câu ĐANG LIỆT KÊ theo bộ lọc (lọc "Câu sai" -> chỉ các câu sai);
+// câu ngoài bộ lọc giữ nguyên trạng thái. Không đổi bộ lọc.
 function setAllAdminRevealed(flag) {
-  resultDetailState.revealed = {};
-  if (flag) {
-    (resultDetailState.questionsReview || []).forEach(q => { resultDetailState.revealed[q.examQuestionId] = true; });
-  } else {
-    resultDetailState.filter = 'all';
-  }
+  getAdminVisibleQuestions().forEach(q => {
+    if (flag) resultDetailState.revealed[q.examQuestionId] = true;
+    else delete resultDetailState.revealed[q.examQuestionId];
+  });
 }
 
 function toggleAdminQuestionReveal(id) {
@@ -662,7 +661,7 @@ function setAdminResultFilter(filter) {
   resultDetailState.filter = (filter === 'wrong') ? 'wrong' : 'all';
 }
 
-// Câu đang liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu !is_correct.
+// Câu đang liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu !is_correct (không xét ẩn/hiện).
 function getAdminVisibleQuestions() {
   const list = resultDetailState.questionsReview || [];
   return list.filter(q => resultDetailState.filter !== 'wrong' || !q.is_correct);
@@ -1065,18 +1064,12 @@ function onToggleAdminQuestionReveal(id) {
 
   toggleAdminQuestionReveal(id);
 
-  // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
-  if (resultDetailState.filter === 'wrong' && !isAdminQuestionRevealed(id)) {
-    setAdminResultFilter('all');
-    rerenderAdminResultList();
-  } else {
-    const el = document.getElementById(`admin-review-q-${id}`);
-    if (el) {
-      el.outerHTML = renderAdminReviewQuestionBlock(q);
-      restoreAdminReviewAudioUI(id);
-    }
-    refreshAdminReviewGrid();
+  const el = document.getElementById(`admin-review-q-${id}`);
+  if (el) {
+    el.outerHTML = renderAdminReviewQuestionBlock(q);
+    restoreAdminReviewAudioUI(id);
   }
+  refreshAdminReviewGrid();
   syncAdminRevealControls();
 }
 
@@ -1100,13 +1093,24 @@ function rerenderAdminResultList() {
 }
 
 // ------------------------------------------------------------
-// Thanh điều khiển: "Đáp án: Ẩn | Hiện" (cả bài) + bộ lọc "Tất cả | Câu sai" (chỉ mở khi mọi câu hiện).
+// Thanh điều khiển: bộ lọc "Lọc: Tất cả | Câu sai" ĐỨNG TRƯỚC, rồi "Đáp án: Ẩn | Hiện".
+// Hai nhóm độc lập: "Đáp án" áp dụng cho các câu đang được liệt kê theo bộ lọc
+// (vd lọc "Câu sai" rồi chọn "Hiện" -> chỉ hiện đáp án các câu sai).
 // ------------------------------------------------------------
 function renderAdminRevealControls(questionsReview) {
   if (!questionsReview || questionsReview.length === 0) return '';
 
   return `
     <div class="exam-result-controls" id="exam-result-controls">
+      <div class="exam-result-controls-group">
+        <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
+        <div class="exam-result-seg" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
+            onclick="onAdminResultFilterChange('all')">Tất cả</button>
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
+            onclick="onAdminResultFilterChange('wrong')">Câu sai</button>
+        </div>
+      </div>
       <div class="exam-result-controls-group">
         <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
         <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
@@ -1116,16 +1120,6 @@ function renderAdminRevealControls(questionsReview) {
             onclick="onAdminRevealAllChange(true)">Hiện</button>
         </div>
       </div>
-      <div class="exam-result-controls-group">
-        <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
-        <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
-          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
-            onclick="onAdminResultFilterChange('all')">Tất cả</button>
-          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
-            onclick="onAdminResultFilterChange('wrong')">Câu sai</button>
-        </div>
-      </div>
-      <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
     </div>
   `;
 }
@@ -1133,14 +1127,7 @@ function renderAdminRevealControls(questionsReview) {
 function syncAdminRevealControls() {
   if (!document.getElementById('exam-result-controls')) return;
 
-  const allRevealed = areAllAdminQuestionsRevealed();
-
-  // Đang lọc "Câu sai" mà không còn mọi câu hiện -> về "Tất cả".
-  if (resultDetailState.filter === 'wrong' && !allRevealed) {
-    setAdminResultFilter('all');
-    rerenderAdminResultList();
-  }
-
+  const allRevealed = areAllAdminQuestionsRevealed(); // xét các câu đang liệt kê
   const hasWrong = (resultDetailState.questionsReview || []).some(q => !q.is_correct);
   const setSeg = (id, checked, disabled, title) => {
     const el = document.getElementById(id);
@@ -1151,28 +1138,23 @@ function syncAdminRevealControls() {
     if (title) el.title = title; else el.removeAttribute('title');
   };
 
-  setSeg('exam-reveal-all-hide', !allRevealed, false);
-  setSeg('exam-reveal-all-show', allRevealed, false);
+  setSeg('exam-filter-all', resultDetailState.filter === 'all', false);
+  setSeg('exam-filter-wrong', resultDetailState.filter === 'wrong', !hasWrong,
+    !hasWrong ? 'Không có câu sai' : '');
 
-  const filterLocked = !allRevealed;
-  setSeg('exam-filter-all', resultDetailState.filter === 'all', filterLocked);
-  setSeg('exam-filter-wrong', resultDetailState.filter === 'wrong', filterLocked || !hasWrong,
-    (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
-
-  const filterGroup = document.getElementById('exam-result-filter');
-  if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
-  const note = document.getElementById('exam-result-filter-note');
-  if (note) note.style.display = filterLocked ? 'block' : 'none';
+  // Đang lọc "Câu sai" mà không có câu nào để liệt kê thì không có gì để ẩn/hiện.
+  const noneListed = getAdminVisibleQuestions().length === 0;
+  setSeg('exam-reveal-all-hide', !allRevealed, noneListed);
+  setSeg('exam-reveal-all-show', allRevealed, noneListed);
 }
 
 function onAdminRevealAllChange(flag) {
-  setAllAdminRevealed(flag);
+  setAllAdminRevealed(flag); // chỉ tác động các câu đang liệt kê theo bộ lọc
   rerenderAdminResultList();
   syncAdminRevealControls();
 }
 
 function onAdminResultFilterChange(filter) {
-  if (!areAllAdminQuestionsRevealed()) return;
   setAdminResultFilter(filter);
   rerenderAdminResultList();
   syncAdminRevealControls();
