@@ -150,9 +150,56 @@
         <!-- ═══ SECTION: VOCAB ═══ -->
         <section class="admin-section" id="section-vocab" data-section="vocab">
 
+          <!-- Khu vực Import CSV -->
+          <div class="admin-panel-card admin-csv-card">
+            <h3><i class="ti ti-file-import"></i> Import từ vựng qua CSV</h3>
+            <p class="admin-hint-text">
+              Cột kỳ vọng trong file CSV:
+              <code>unit, part, word_index, kanji, kana, romaji, hanviet, meaning, example</code>
+              (không cần cột <code>id</code>).
+            </p>
+
+            <div class="admin-csv-controls">
+              <label for="csv-vocab-level">Cấp độ cho cả file</label>
+              <select id="csv-vocab-level" class="admin-select"></select>
+              <input type="file" id="csv-file-input" accept=".csv" class="admin-file-input" />
+              <button class="btn btn-outline" id="btn-csv-preview">
+                <i class="ti ti-eye"></i> Xem trước
+              </button>
+              <button class="btn btn-primary" id="btn-csv-import" disabled>
+                <i class="ti ti-upload"></i> Import vào Supabase
+              </button>
+            </div>
+
+            <div id="csv-preview-wrap" class="admin-csv-preview-wrap" style="display:none;">
+              <p class="admin-hint-text" id="csv-preview-level-note"></p>
+              <div class="admin-table-scroll">
+                <table class="admin-vocab-table">
+                  <thead>
+                    <tr>
+                      <th style="width:60px;">Unit</th>
+                      <th style="width:60px;">Part</th>
+                      <th style="width:40px;">#</th>
+                      <th>Kanji</th>
+                      <th>Kana</th>
+                      <th>Romaji</th>
+                      <th>Hán Việt</th>
+                      <th>Meaning</th>
+                      <th>Example</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csv-preview-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <!-- Toolbar: lọc theo Unit/Part + nút thêm mới -->
           <div class="admin-vocab-toolbar">
             <div class="admin-filter-group">
+              <select id="filter-vocab-level" class="admin-select">
+                <option value="">Tất cả cấp độ</option>
+              </select>
               <select id="filter-unit" class="admin-select">
                 <option value="">Tất cả Unit</option>
               </select>
@@ -206,47 +253,6 @@
             </div>
           </div>
 
-          <!-- Khu vực Import CSV -->
-          <div class="admin-panel-card admin-csv-card">
-            <h3><i class="ti ti-file-import"></i> Import từ vựng qua CSV</h3>
-            <p class="admin-hint-text">
-              Cột kỳ vọng trong file CSV:
-              <code>unit, part, word_index, kanji, kana, romaji, hanviet, meaning, example</code>
-              (không cần cột <code>id</code>).
-            </p>
-
-            <div class="admin-csv-controls">
-              <input type="file" id="csv-file-input" accept=".csv" class="admin-file-input" />
-              <button class="btn btn-outline" id="btn-csv-preview">
-                <i class="ti ti-eye"></i> Xem trước
-              </button>
-              <button class="btn btn-primary" id="btn-csv-import" disabled>
-                <i class="ti ti-upload"></i> Import vào Supabase
-              </button>
-            </div>
-
-            <div id="csv-preview-wrap" class="admin-csv-preview-wrap" style="display:none;">
-              <div class="admin-table-scroll">
-                <table class="admin-vocab-table">
-                  <thead>
-                    <tr>
-                      <th style="width:60px;">Unit</th>
-                      <th style="width:60px;">Part</th>
-                      <th style="width:40px;">#</th>
-                      <th>Kanji</th>
-                      <th>Kana</th>
-                      <th>Romaji</th>
-                      <th>Hán Việt</th>
-                      <th>Meaning</th>
-                      <th>Example</th>
-                    </tr>
-                  </thead>
-                  <tbody id="csv-preview-body"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
         </section>
 
         <!-- ═══ SECTION: HỌC VIÊN ═══ -->
@@ -288,6 +294,11 @@
               <div>
                 <div class="student-progress-name" id="sp-student-name">—</div>
                 <div class="student-progress-level" id="sp-student-level">—</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                <label for="sp-level-view-select" class="admin-hint-text" style="margin:0;">Xem theo cấp độ</label>
+                <select id="sp-level-view-select" class="admin-select"></select>
+                <button type="button" class="btn btn-outline" id="sp-change-level-btn" disabled>Chuyển cấp độ</button>
               </div>
             </div>
 
@@ -348,6 +359,9 @@
             <div class="admin-vocab-toolbar">
               <div class="admin-filter-group">
                 <input type="text" id="question-search-input" class="admin-select" placeholder="🔍 Tìm theo nội dung câu hỏi..." style="min-width:260px;" />
+                <select id="filter-question-level" class="admin-select">
+                  <option value="">Tất cả cấp độ</option>
+                </select>
                 <select id="filter-question-skill" class="admin-select">
                   <option value="">Tất cả kỹ năng</option>
                 </select>
@@ -521,6 +535,10 @@
         <input type="hidden" id="question-form-id" value="" />
 
         <div class="admin-form-row">
+          <div class="admin-form-group">
+            <label for="question-level">Cấp độ</label>
+            <select id="question-level" required></select>
+          </div>
           <div class="admin-form-group">
             <label for="question-skill">Kỹ năng</label>
             <select id="question-skill" required>
@@ -709,6 +727,12 @@
     </div>
 
     <div class="admin-slide-panel-body">
+
+      <!-- Cấp độ áp cho CẢ lần import, dùng chung 2 tab (file CSV không có cột level) -->
+      <div class="admin-form-group" style="margin-bottom:16px;">
+        <label for="question-import-level">Cấp độ cho cả lần import</label>
+        <select id="question-import-level" class="admin-select"></select>
+      </div>
 
       <!-- Tab chọn kiểu import — mỗi tab có bộ cột CSV và luồng validate khác nhau -->
       <div class="admin-tab-switch" style="display:flex; gap:8px; margin-bottom:16px; border-bottom:1px solid var(--line, #e5e0d8);">
@@ -1074,6 +1098,13 @@
 
         <div class="admin-form-row">
           <div class="admin-form-group">
+            <label for="vocab-level">Cấp độ</label>
+            <select id="vocab-level" required></select>
+          </div>
+        </div>
+
+        <div class="admin-form-row">
+          <div class="admin-form-group">
             <label for="vocab-unit">Unit</label>
             <select id="vocab-unit" required>
               <option value="">— Chọn Unit —</option>
@@ -1153,6 +1184,7 @@
 
     <div class="admin-slide-panel-body">
       <div class="admin-category-add-row">
+        <select id="category-level-select" class="admin-select" title="Cấp độ: lọc danh sách và là cấp độ của Unit mới"></select>
         <input type="text" id="new-unit-input" placeholder="Tên Unit mới (vd: Unit 10)" />
         <button class="btn btn-primary" id="btn-add-unit-category">
           <i class="ti ti-plus"></i> Thêm Unit
@@ -1193,14 +1225,10 @@
         </div>
 
         <div class="admin-form-group">
-          <label for="student-level">JLPT Level</label>
+          <label for="student-level">Cấp độ JLPT</label>
+          <!-- Options được đổ bằng fillLevelSelect() trong initStudentFormControls (giữ "— Chọn Level —" value="") -->
           <select id="student-level" required>
             <option value="">— Chọn Level —</option>
-            <option value="N5">N5</option>
-            <option value="N4">N4</option>
-            <option value="N3">N3</option>
-            <option value="N2">N2</option>
-            <option value="N1">N1</option>
           </select>
         </div>
 
@@ -1219,6 +1247,7 @@
   <!-- PapaParse — parse file CSV client-side cho chức năng Import CSV (mục Vocab) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
   <!-- Logic (Supabase Auth, toggle nav, fetch số liệu...) -->
+  <script src="/jlpt-levels.js"></script>
   <script src="/admin/admin.js"></script>
   <script src="/admin/questions.js"></script>
   <script src="/admin/questions-import.js"></script>

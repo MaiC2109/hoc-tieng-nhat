@@ -223,6 +223,26 @@ function validateQuestionImportRow(record, skillsByCode) {
 // ============================================================
 //  ĐỌC FILE + PARSE + VALIDATE TOÀN BỘ + RENDER PREVIEW
 // ============================================================
+// Cấp độ chọn ở ô "Cấp độ cho cả lần import" (dùng chung 2 tab). Không hợp lệ -> ''.
+function getQuestionImportLevel() {
+  const lv = document.getElementById('question-import-level')?.value || '';
+  return isValidJlptLevel(lv) ? normalizeJlptLevel(lv) : '';
+}
+
+// Cấp độ chọn ở ô phía trên cho cả file — file CSV không được có cột level/jlpt_level
+// (tránh 2 nguồn mâu thuẫn). Ném lỗi nếu có.
+function assertNoLevelColumn(header) {
+  if (header.some(h => ['level', 'jlpt_level'].includes(String(h).trim().toLowerCase()))) {
+    throw new Error('File CSV không cần cột level; chọn cấp độ ở ô phía trên.');
+  }
+}
+
+// Khóa/mở ô chọn cấp độ trong lúc đang import (tránh đổi giữa chừng).
+function setQuestionImportLevelLocked(locked) {
+  const el = document.getElementById('question-import-level');
+  if (el) el.disabled = locked;
+}
+
 async function handleQuestionImportFileSelected(file) {
   const statusEl = document.getElementById('question-import-status');
   const errorEl = document.getElementById('question-import-error');
@@ -254,6 +274,7 @@ async function handleQuestionImportFileSelected(file) {
     if (missingCols.length > 0) {
       throw new Error(`File CSV thiếu cột bắt buộc: ${missingCols.join(', ')}.`);
     }
+    assertNoLevelColumn(header);
 
     if (records.length === 0) {
       throw new Error('File CSV chỉ có dòng header, không có dữ liệu.');
@@ -388,6 +409,13 @@ async function runQuestionImportBatch() {
   const rowsToImport = allRows.filter(r => r._errors.length === 0);
   if (rowsToImport.length === 0) return;
 
+  // Cấp độ chốt tại thời điểm bấm Xác nhận, áp cho MỌI câu của lần import này.
+  const importLevel = getQuestionImportLevel();
+  if (!importLevel) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ cho cả lần import.';
+    return;
+  }
+
   errorEl.textContent = '';
   resultWrap.style.display = 'none';
   failedWrap.style.display = 'none';
@@ -399,6 +427,7 @@ async function runQuestionImportBatch() {
   cancelBtn.disabled = true;
   closeBtn.disabled = true;
   fileInput.disabled = true;
+  setQuestionImportLevelLocked(true);
 
   progressWrap.style.display = 'block';
   progressBar.style.width = '0%';
@@ -419,7 +448,7 @@ async function runQuestionImportBatch() {
   for (let i = 0; i < rowsToImport.length; i++) {
     const row = rowsToImport[i];
     try {
-      await saveQuestionToSupabase(row.payload);
+      await saveQuestionToSupabase({ ...row.payload, jlpt_level: importLevel });
       successCount++;
     } catch (err) {
       console.error(`Lỗi insert dòng CSV #${row._rowNumber}:`, err);
@@ -440,6 +469,7 @@ async function runQuestionImportBatch() {
   cancelBtn.disabled = false;
   closeBtn.disabled = false;
   fileInput.disabled = false;
+  setQuestionImportLevelLocked(false);
   progressWrap.style.display = 'none';
 
   // Gộp chung 2 loại "dòng bị bỏ qua" (validate lỗi từ đầu + lưu thất bại)
@@ -452,10 +482,10 @@ async function runQuestionImportBatch() {
   resultWrap.style.display = 'block';
 
   if (skippedRows.length === 0) {
-    resultSummaryEl.textContent = `✓ Đã import thành công ${successCount}/${totalRows} câu hỏi.`;
+    resultSummaryEl.textContent = `✓ Đã import thành công ${successCount}/${totalRows} câu hỏi (cấp độ ${importLevel}).`;
     resultSummaryEl.style.color = 'var(--success, #2e7d32)';
   } else {
-    resultSummaryEl.textContent = `Đã import thành công ${successCount}/${totalRows} câu hỏi. ${skippedRows.length} dòng bị bỏ qua (xem chi tiết bên dưới) — sửa lại trong CSV rồi import lại riêng các dòng này.`;
+    resultSummaryEl.textContent = `Đã import thành công ${successCount}/${totalRows} câu hỏi (cấp độ ${importLevel}). ${skippedRows.length} dòng bị bỏ qua (xem chi tiết bên dưới) — sửa lại trong CSV rồi import lại riêng các dòng này.`;
     resultSummaryEl.style.color = 'var(--vermillion)';
 
     failedWrap.style.display = 'block';
@@ -616,6 +646,7 @@ async function handleQuestionImportPassageFileSelected(file) {
     if (missingCols.length > 0) {
       throw new Error(`File CSV thiếu cột bắt buộc: ${missingCols.join(', ')}.`);
     }
+    assertNoLevelColumn(header);
     if (records.length === 0) throw new Error('File CSV chỉ có dòng header, không có dữ liệu.');
 
     const skills = await fetchSkillsList();
@@ -851,6 +882,13 @@ async function runQuestionImportPassageBatch() {
 
   if (importableGroups.length === 0) return;
 
+  // Cấp độ chốt tại thời điểm bấm Xác nhận, áp cho MỌI câu hỏi (bảng passages không có cấp độ).
+  const importLevel = getQuestionImportLevel();
+  if (!importLevel) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ cho cả lần import.';
+    return;
+  }
+
   errorEl.textContent = '';
   resultWrap.style.display = 'none';
   failedWrap.style.display = 'none';
@@ -860,6 +898,7 @@ async function runQuestionImportPassageBatch() {
   cancelBtn.disabled = true;
   closeBtn.disabled = true;
   fileInput.disabled = true;
+  setQuestionImportLevelLocked(true);
 
   const totalToImport = importableGroups.reduce((sum, g) => sum + g.validRows.length, 0);
   progressWrap.style.display = 'block';
@@ -898,7 +937,7 @@ async function runQuestionImportPassageBatch() {
     }
 
     for (const row of group.validRows) {
-      const payload = { ...row.payload, passage_id: passageId };
+      const payload = { ...row.payload, passage_id: passageId, jlpt_level: importLevel };
       try {
         await saveQuestionToSupabase(payload);
         successCount++;
@@ -920,6 +959,7 @@ async function runQuestionImportPassageBatch() {
   cancelBtn.disabled = false;
   closeBtn.disabled = false;
   fileInput.disabled = false;
+  setQuestionImportLevelLocked(false);
   progressWrap.style.display = 'none';
 
   const skippedRows = [...skippedByValidation, ...failedOnSave].sort((a, b) => a._rowNumber - b._rowNumber);
@@ -928,10 +968,10 @@ async function runQuestionImportPassageBatch() {
   const passageSummary = `tạo mới ${createdPassageCount} passage, dùng lại ${reusedPassageCount} passage có sẵn`;
 
   if (skippedRows.length === 0) {
-    resultSummaryEl.textContent = `✓ Đã import ${successCount} câu hỏi, ${passageSummary}.`;
+    resultSummaryEl.textContent = `✓ Đã import ${successCount} câu hỏi cấp độ ${importLevel}, ${passageSummary}.`;
     resultSummaryEl.style.color = 'var(--success, #2e7d32)';
   } else {
-    resultSummaryEl.textContent = `Đã import ${successCount} câu hỏi, ${passageSummary}. ${skippedRows.length}/${totalRows} dòng bị bỏ qua (xem chi tiết bên dưới) — sửa lại trong CSV rồi import lại riêng các dòng này.`;
+    resultSummaryEl.textContent = `Đã import ${successCount} câu hỏi cấp độ ${importLevel}, ${passageSummary}. ${skippedRows.length}/${totalRows} dòng bị bỏ qua (xem chi tiết bên dưới) — sửa lại trong CSV rồi import lại riêng các dòng này.`;
     resultSummaryEl.style.color = 'var(--vermillion)';
 
     failedWrap.style.display = 'block';
@@ -982,6 +1022,12 @@ function openQuestionImportPanel() {
 
   // Reset state mỗi lần mở lại — cả 2 tab
   switchQuestionImportTab('simple');
+
+  // Cấp độ mặc định = cấp độ đang lọc ở danh sách câu hỏi (hoặc N3 nếu "Tất cả cấp độ")
+  fillLevelSelect(document.getElementById('question-import-level'), {
+    value: resolveFormLevel(document.getElementById('filter-question-level')?.value)
+  });
+  setQuestionImportLevelLocked(false);
 
   questionImportState.parsedRows = [];
   questionImportState.validCount = 0;

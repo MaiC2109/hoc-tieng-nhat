@@ -39,6 +39,25 @@ function sbHeaders(extra = {}) {
   };
 }
 
+// Header dùng access token THẬT của admin đang đăng nhập (không phải anon key).
+// Dùng cho mọi lệnh GHI (POST/PATCH/DELETE) để RLS nhận diện đúng admin qua is_admin().
+// Cùng nội dung với bản trong questions.js (nạp sau, ghi đè bằng hàm y hệt — không xung đột).
+async function sbAuthedHeaders(extra = {}) {
+  let token = ADMIN_CONFIG.supabaseAnonKey;
+  try {
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (session && session.access_token) token = session.access_token;
+  } catch (e) {
+    console.error('Lỗi lấy session admin để gọi API:', e);
+  }
+  return {
+    'apikey': ADMIN_CONFIG.supabaseAnonKey,
+    'Authorization': `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    ...extra
+  };
+}
+
 // Escape text trước khi chèn vào innerHTML — tránh vỡ layout nếu dữ liệu
 // có ký tự đặc biệt (&, <, >, ")
 function escHtml(v) {
@@ -47,6 +66,42 @@ function escHtml(v) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// ============================================================
+//  HELPER CẤP ĐỘ JLPT (dùng chung các màn admin)
+//  Phụ thuộc /jlpt-levels.js (JLPT_LEVELS, isValidJlptLevel) — phải nạp trước file này.
+// ============================================================
+
+// Cấp độ mặc định khi form không có bộ lọc hợp lệ (khớp DEFAULT của cột jlpt_level).
+const ADMIN_DEFAULT_LEVEL = 'N3';
+
+// Đổ <option> cấp độ (N5 -> N1) vào <select>. includeAll: thêm option đầu value="" (allLabel).
+// value: giá trị chọn sẵn, chỉ áp dụng nếu hợp lệ (hoặc '' khi includeAll).
+function fillLevelSelect(selectEl, { includeAll = false, allLabel = 'Tất cả cấp độ', value = '' } = {}) {
+  if (!selectEl) return;
+  const options = [];
+  if (includeAll) options.push(`<option value="">${escHtml(allLabel)}</option>`);
+  JLPT_LEVELS.forEach((lv) => {
+    options.push(`<option value="${escHtml(lv)}">${escHtml(lv)}</option>`);
+  });
+  selectEl.innerHTML = options.join('');
+  if (isValidJlptLevel(value)) {
+    selectEl.value = normalizeJlptLevel(value);
+  } else if (includeAll && value === '') {
+    selectEl.value = '';
+  }
+}
+
+// Cấp độ dùng làm mặc định cho form tạo mới: lấy giá trị bộ lọc nếu hợp lệ, không thì N3.
+function resolveFormLevel(filterValue) {
+  return isValidJlptLevel(filterValue) ? normalizeJlptLevel(filterValue) : ADMIN_DEFAULT_LEVEL;
+}
+
+// Badge cấp độ (tái dùng class exam-status-badge). Giá trị không hợp lệ -> chuỗi rỗng.
+function levelBadgeHtml(level) {
+  if (!isValidJlptLevel(level)) return '';
+  return `<span class="exam-status-badge">${escHtml(normalizeJlptLevel(level))}</span>`;
 }
 
 // Chuyển 1 chuỗi feedback/explanation thô (nhập từ form câu hỏi, có thể
@@ -387,7 +442,7 @@ const vocabAdminState = {
 // "Quản lý Unit/Part". Không đổi schema vocabulary — vocabulary.unit/part
 // vẫn là text, categoriesState chỉ là nguồn "gợi ý chuẩn hóa".
 const categoriesState = {
-  units: [],  // [{id, name}]
+  units: [],  // [{id, name, jlpt_level}] — mỗi Unit thuộc 1 cấp độ; tên Unit chỉ duy nhất TRONG cùng cấp độ
   parts: []   // [{id, unit_id, name}]
 };
 
@@ -399,7 +454,7 @@ function _naturalSort(list, keyFn = (x) => x) {
 
 async function loadCategories() {
   const [unitsRes, partsRes] = await Promise.all([
-    fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?select=id,name`, { headers: sbHeaders() }),
+    fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?select=id,name,jlpt_level`, { headers: sbHeaders() }),
     fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?select=id,unit_id,name`, { headers: sbHeaders() })
   ]);
   if (!unitsRes.ok) throw new Error(`Lỗi tải danh mục units: ${unitsRes.status}`);
@@ -420,10 +475,18 @@ const vocabFilterOptionsState = {
   pairs: []  // [{unit, part}] — toàn bộ cặp unit/part duy nhất đang có trong bảng vocabulary
 };
 
+// Tham số URL lọc cấp độ từ vựng ("&jlpt_level=eq.N2") — rỗng nếu "Tất cả cấp độ".
+function getVocabLevelFilterParam() {
+  const lv = document.getElementById('filter-vocab-level')?.value || '';
+  return isValidJlptLevel(lv) ? `&jlpt_level=eq.${encodeURIComponent(normalizeJlptLevel(lv))}` : '';
+}
+
 // Fetch toàn bộ cặp (unit, part) đang thực sự tồn tại trong bảng vocabulary
 // (chỉ select 2 cột, không tải cả bảng) rồi loại trùng ở client.
 async function loadVocabFilterOptionsFromData() {
-  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=unit,part`;
+  // Chỉ lấy cặp Unit/Part thuộc cấp độ đang lọc (nếu có) — cột thật là jlpt_level.
+  let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=unit,part`;
+  url += getVocabLevelFilterParam();
   const res = await fetch(url, { headers: sbHeaders() });
   if (!res.ok) throw new Error(`Lỗi tải danh sách Unit/Part từ vocabulary: ${res.status}`);
 
@@ -498,6 +561,7 @@ function buildVocabListUrl() {
   let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=*&order=word_index.asc`;
   if (unitFilter) url += `&unit=eq.${encodeURIComponent(unitFilter)}`;
   if (partFilter) url += `&part=eq.${encodeURIComponent(partFilter)}`;
+  url += getVocabLevelFilterParam();
   return url;
 }
 
@@ -616,7 +680,26 @@ function initVocabPaginationControls() {
 function initVocabFilters() {
   const unitSelect = document.getElementById('filter-unit');
   const partSelect = document.getElementById('filter-part');
+  const levelSelect = document.getElementById('filter-vocab-level');
   if (!unitSelect || !partSelect) return;
+
+  // Bộ lọc cấp độ: mặc định "Tất cả cấp độ". Đổi cấp độ -> reset Unit/Part,
+  // dựng lại options theo cấp độ mới rồi tải lại danh sách.
+  if (levelSelect) {
+    fillLevelSelect(levelSelect, { includeAll: true, value: '' });
+    levelSelect.addEventListener('change', async () => {
+      // Ô cấp độ của khối import CSV lấy cấp độ đang lọc làm mặc định
+      const csvLevelSelect = document.getElementById('csv-vocab-level');
+      if (csvLevelSelect) {
+        csvLevelSelect.value = resolveFormLevel(levelSelect.value);
+        updateCsvLevelNote();
+      }
+      unitSelect.value = '';
+      partSelect.value = '';
+      await populateVocabFilterDropdowns();
+      loadVocabAdminList();
+    });
+  }
 
   unitSelect.addEventListener('change', () => {
     updateVocabPartFilterOptions(); // Unit đổi -> Part phải tính lại option theo đúng Unit mới
@@ -663,11 +746,22 @@ async function computeNextWordIndex() {
 
 // Đổ option Unit cho form từ danh mục thật (bảng units), thêm option
 // "+ Thêm Unit mới..." để tạo Unit hoàn toàn mới nếu cần.
+// Cấp độ đang chọn trong form từ vựng (không hợp lệ -> N3)
+function getVocabFormLevel() {
+  return resolveFormLevel(document.getElementById('vocab-level')?.value);
+}
+
+// Tìm Unit theo tên TRONG đúng cấp độ (tên có thể trùng giữa các cấp độ)
+function findUnitByName(name, level) {
+  return categoriesState.units.find(u => u.name === name && u.jlpt_level === level);
+}
+
 function populateVocabFormUnitOptions() {
   const select = document.getElementById('vocab-unit');
   if (!select) return;
 
-  const sortedUnits = _naturalSort(categoriesState.units, u => u.name);
+  const formLevel = getVocabFormLevel();
+  const sortedUnits = _naturalSort(categoriesState.units.filter(u => u.jlpt_level === formLevel), u => u.name);
 
   select.innerHTML = `<option value="">— Chọn Unit —</option>` +
     sortedUnits.map(u => `<option value="${escHtml(u.name)}">${escHtml(u.name)}</option>`).join('') +
@@ -680,7 +774,7 @@ function populateVocabFormPartOptions(scopeUnitName) {
   const select = document.getElementById('vocab-part');
   if (!select) return;
 
-  const unitObj = categoriesState.units.find(u => u.name === scopeUnitName);
+  const unitObj = findUnitByName(scopeUnitName, getVocabFormLevel());
   const scopedParts = unitObj ? categoriesState.parts.filter(p => p.unit_id === unitObj.id) : [];
   const sortedParts = _naturalSort(scopedParts, p => p.name);
 
@@ -690,16 +784,17 @@ function populateVocabFormPartOptions(scopeUnitName) {
 }
 
 // Tạo 1 Unit mới trong bảng units (INSERT thật, không chỉ thêm option tạm
-// ở client). unique(name) ở DB sẽ chặn trùng tên.
-async function createUnitCategory(name) {
+// ở client). unique(jlpt_level, name) ở DB sẽ chặn trùng tên trong cùng cấp độ.
+async function createUnitCategory(name, level) {
+  if (!isValidJlptLevel(level)) throw new Error('Cấp độ Unit không hợp lệ.');
   const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units`, {
     method: 'POST',
-    headers: sbHeaders({ 'Prefer': 'return=representation' }),
-    body: JSON.stringify({ name })
+    headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
+    body: JSON.stringify({ name, jlpt_level: level })
   });
 
   if (!res.ok) {
-    if (res.status === 409) throw new Error(`Unit "${name}" đã tồn tại.`);
+    if (res.status === 409) throw new Error(`Unit "${name}" đã tồn tại ở cấp độ ${level}.`);
     throw new Error(`Lỗi tạo Unit: ${res.status}`);
   }
 
@@ -713,7 +808,7 @@ async function createUnitCategory(name) {
 async function createPartCategory(unitId, name) {
   const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts`, {
     method: 'POST',
-    headers: sbHeaders({ 'Prefer': 'return=representation' }),
+    headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
     body: JSON.stringify({ unit_id: unitId, name })
   });
 
@@ -750,8 +845,9 @@ async function onVocabUnitChange() {
 
     if (newUnitName) {
       try {
-        const existing = categoriesState.units.find(u => u.name === newUnitName);
-        const unitObj = existing || await createUnitCategory(newUnitName);
+        const formLevel = getVocabFormLevel();
+        const existing = findUnitByName(newUnitName, formLevel);
+        const unitObj = existing || await createUnitCategory(newUnitName, formLevel);
         populateVocabFormUnitOptions();
         select.value = unitObj.name;
       } catch (err) {
@@ -775,7 +871,7 @@ async function onVocabPartChange() {
 
   if (partSelect.value === '__new__') {
     const unitName = unitSelect.value;
-    const unitObj = categoriesState.units.find(u => u.name === unitName);
+    const unitObj = findUnitByName(unitName, getVocabFormLevel());
 
     if (!unitObj) {
       alert('Vui lòng chọn Unit hợp lệ trước khi thêm Part mới.');
@@ -829,6 +925,11 @@ async function openVocabForm() {
     console.error('Lỗi tải danh mục Unit/Part:', err);
     errorEl.textContent = 'Không tải được danh mục Unit/Part.';
   }
+
+  // Cấp độ mặc định = cấp độ đang lọc (hoặc N3 nếu đang xem "Tất cả cấp độ")
+  fillLevelSelect(document.getElementById('vocab-level'), {
+    value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+  });
 
   populateVocabFormUnitOptions();
   populateVocabFormPartOptions('');
@@ -885,6 +986,9 @@ async function editVocab(id) {
     errorEl.textContent = 'Không tải được danh mục Unit/Part.';
   }
 
+  // Cấp độ của từ đang sửa (thiếu/không hợp lệ -> N3)
+  fillLevelSelect(document.getElementById('vocab-level'), { value: resolveFormLevel(row.jlpt_level) });
+
   populateVocabFormUnitOptions();
   populateVocabFormPartOptions(row.unit);
 
@@ -927,6 +1031,7 @@ async function submitVocabForm(e) {
   const submitBtn = document.getElementById('vocab-form-submit-btn');
   errorEl.textContent = '';
 
+  const jlptLevel = document.getElementById('vocab-level').value;
   const unit = document.getElementById('vocab-unit').value;
   const part = document.getElementById('vocab-part').value;
   const kanji = document.getElementById('vocab-kanji').value.trim();
@@ -936,6 +1041,10 @@ async function submitVocabForm(e) {
   const meaning = document.getElementById('vocab-meaning').value.trim();
   const example = document.getElementById('vocab-example').value.trim();
 
+  if (!isValidJlptLevel(jlptLevel)) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ (N5–N1).';
+    return;
+  }
   if (!unit || unit === '__new__' || !part || part === '__new__') {
     errorEl.textContent = 'Vui lòng chọn đầy đủ Unit và Part.';
     return;
@@ -960,6 +1069,7 @@ async function submitVocabForm(e) {
     if (isEdit) {
       // Update: KHÔNG gửi word_index — giữ nguyên giá trị đã có trong Supabase.
       const payload = {
+        jlpt_level: jlptLevel,
         unit,
         part,
         kanji: kanji || null,
@@ -974,7 +1084,7 @@ async function submitVocabForm(e) {
         `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?id=eq.${vocabFormState.editingId}`,
         {
           method: 'PATCH',
-          headers: sbHeaders({ 'Prefer': 'return=representation' }),
+          headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
           body: JSON.stringify(payload)
         }
       );
@@ -983,6 +1093,7 @@ async function submitVocabForm(e) {
     } else {
       // Create: word_index = giá trị đã tính sẵn ở openVocabForm() (tăng dần toàn cục).
       const payload = {
+        jlpt_level: jlptLevel,
         unit,
         part,
         word_index: vocabFormState.computedWordIndex,
@@ -996,7 +1107,7 @@ async function submitVocabForm(e) {
 
       const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}`, {
         method: 'POST',
-        headers: sbHeaders({ 'Prefer': 'return=representation' }),
+        headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
         body: JSON.stringify(payload)
       });
 
@@ -1019,6 +1130,12 @@ function initVocabFormControls() {
   document.getElementById('vocab-form-close-btn')?.addEventListener('click', closeVocabForm);
   document.getElementById('vocab-form-cancel-btn')?.addEventListener('click', closeVocabForm);
   document.getElementById('vocab-form-overlay')?.addEventListener('click', closeVocabForm);
+  // Đổi cấp độ trong form -> danh sách Unit/Part chỉ còn của cấp độ đó, bỏ Unit/Part đã chọn
+  document.getElementById('vocab-level')?.addEventListener('change', () => {
+    populateVocabFormUnitOptions();
+    populateVocabFormPartOptions('');
+    refreshAudioFilenamePreview();
+  });
   document.getElementById('vocab-unit')?.addEventListener('change', onVocabUnitChange);
   document.getElementById('vocab-part')?.addEventListener('change', onVocabPartChange);
   document.getElementById('vocab-form')?.addEventListener('submit', submitVocabForm);
@@ -1036,6 +1153,11 @@ async function openCategoryManager() {
   const overlay = document.getElementById('category-manager-overlay');
   const panel = document.getElementById('category-manager-panel');
   const listEl = document.getElementById('category-list');
+
+  // Mặc định xem/tạo Unit ở cấp độ đang lọc ở danh sách từ vựng (hoặc N3)
+  fillLevelSelect(document.getElementById('category-level-select'), {
+    value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+  });
 
   overlay.style.display = 'block';
   panel.style.display = 'flex';
@@ -1055,14 +1177,20 @@ function closeCategoryManager() {
   document.getElementById('category-manager-panel').style.display = 'none';
 }
 
+// Cấp độ đang chọn trong panel Quản lý Unit/Part (lọc danh sách + cấp độ của Unit mới)
+function getCategoryManagerLevel() {
+  return resolveFormLevel(document.getElementById('category-level-select')?.value);
+}
+
 function renderCategoryManager() {
   const wrap = document.getElementById('category-list');
   if (!wrap) return;
 
-  const sortedUnits = _naturalSort(categoriesState.units, u => u.name);
+  const viewLevel = getCategoryManagerLevel();
+  const sortedUnits = _naturalSort(categoriesState.units.filter(u => u.jlpt_level === viewLevel), u => u.name);
 
   if (sortedUnits.length === 0) {
-    wrap.innerHTML = `<div class="empty-state" style="padding:20px 0;">Chưa có Unit nào. Thêm Unit đầu tiên ở trên.</div>`;
+    wrap.innerHTML = `<div class="empty-state" style="padding:20px 0;">Chưa có Unit nào ở cấp độ ${escHtml(viewLevel)}. Thêm Unit đầu tiên ở trên.</div>`;
     return;
   }
 
@@ -1118,7 +1246,7 @@ async function addUnitCategoryFromPanel() {
   if (!name) return;
 
   try {
-    await createUnitCategory(name);
+    await createUnitCategory(name, getCategoryManagerLevel());
     input.value = '';
     renderCategoryManager();
   } catch (err) {
@@ -1143,8 +1271,9 @@ async function addPartCategoryFromPanel(unitId) {
 
 // Đếm nhanh số từ vựng đang dùng 1 cặp unit(/part) — dùng header
 // Prefer: count=exact, không cần tải data thật.
-async function countVocabUsage(unitName, partName = null) {
+async function countVocabUsage(unitName, partName = null, level = null) {
   let url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?select=id&limit=1&unit=eq.${encodeURIComponent(unitName)}`;
+  if (isValidJlptLevel(level)) url += `&jlpt_level=eq.${encodeURIComponent(normalizeJlptLevel(level))}`;
   if (partName !== null) url += `&part=eq.${encodeURIComponent(partName)}`;
 
   const res = await fetch(url, { headers: sbHeaders({ 'Prefer': 'count=exact' }) });
@@ -1168,7 +1297,7 @@ async function renameUnitCategory(unitId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?id=eq.${unitId}`, {
       method: 'PATCH',
-      headers: sbHeaders({ 'Prefer': 'return=representation' }),
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
       body: JSON.stringify({ name: newName })
     });
     if (!res.ok) throw new Error(`Lỗi đổi tên Unit: ${res.status}`);
@@ -1188,7 +1317,7 @@ async function deleteUnitCategory(unitId) {
 
   let usageCount = 0;
   try {
-    usageCount = await countVocabUsage(unit.name);
+    usageCount = await countVocabUsage(unit.name, null, unit.jlpt_level);
   } catch (err) {
     console.error('Lỗi kiểm tra usage trước khi xóa Unit:', err);
   }
@@ -1202,7 +1331,7 @@ async function deleteUnitCategory(unitId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/units?id=eq.${unitId}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
     if (!res.ok) throw new Error(`Lỗi xóa Unit: ${res.status}`);
 
@@ -1224,7 +1353,7 @@ async function renamePartCategory(partId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?id=eq.${partId}`, {
       method: 'PATCH',
-      headers: sbHeaders({ 'Prefer': 'return=representation' }),
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=representation' }),
       body: JSON.stringify({ name: newName })
     });
     if (!res.ok) throw new Error(`Lỗi đổi tên Part: ${res.status}`);
@@ -1245,7 +1374,7 @@ async function deletePartCategory(partId) {
 
   let usageCount = 0;
   try {
-    if (unit) usageCount = await countVocabUsage(unit.name, part.name);
+    if (unit) usageCount = await countVocabUsage(unit.name, part.name, unit.jlpt_level);
   } catch (err) {
     console.error('Lỗi kiểm tra usage trước khi xóa Part:', err);
   }
@@ -1259,7 +1388,7 @@ async function deletePartCategory(partId) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/parts?id=eq.${partId}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
     if (!res.ok) throw new Error(`Lỗi xóa Part: ${res.status}`);
 
@@ -1276,6 +1405,7 @@ function initCategoryManagerControls() {
   document.getElementById('category-manager-close-btn')?.addEventListener('click', closeCategoryManager);
   document.getElementById('category-manager-overlay')?.addEventListener('click', closeCategoryManager);
   document.getElementById('btn-add-unit-category')?.addEventListener('click', addUnitCategoryFromPanel);
+  document.getElementById('category-level-select')?.addEventListener('change', renderCategoryManager);
 }
 
 // ============================================================
@@ -1307,6 +1437,10 @@ function validateCsvRows(rawRows, fields) {
   // Không được có cột "id" trong CSV — id/word_index do hệ thống quản lý
   if (fields.some(f => f.trim().toLowerCase() === 'id')) {
     throw new Error('File CSV không được có cột "id".');
+  }
+  // Cấp độ chọn ở ô phía trên cho cả file — không nhận từ file để tránh 2 nguồn mâu thuẫn
+  if (fields.some(f => ['level', 'jlpt_level'].includes(f.trim().toLowerCase()))) {
+    throw new Error('File CSV không cần cột level; chọn cấp độ ở ô phía trên.');
   }
 
   const cleanRows = [];
@@ -1366,7 +1500,20 @@ function renderCsvPreview(rows) {
     </tr>
   `).join('');
 
+  updateCsvLevelNote();
   previewWrap.style.display = 'block';
+}
+
+// Cấp độ đang chọn cho cả lần import CSV (không hợp lệ -> '')
+function getCsvVocabLevel() {
+  const lv = document.getElementById('csv-vocab-level')?.value || '';
+  return isValidJlptLevel(lv) ? normalizeJlptLevel(lv) : '';
+}
+
+// Dòng ghi chú phía trên bảng xem trước; cập nhật mỗi khi đổi ô chọn cấp độ (không cần xem trước lại)
+function updateCsvLevelNote() {
+  const noteEl = document.getElementById('csv-preview-level-note');
+  if (noteEl) noteEl.textContent = `Cấp độ áp dụng: ${getCsvVocabLevel() || '—'}`;
 }
 
 // Nút "Xem trước" — parse file CSV đang chọn ở input, validate, hiện bảng preview.
@@ -1423,7 +1570,13 @@ async function handleCsvImportClick() {
     return;
   }
 
-  if (!confirm(`Import ${csvImportState.rows.length} dòng từ vựng vào Supabase?`)) return;
+  const csvLevel = getCsvVocabLevel();
+  if (!csvLevel) {
+    alert('Vui lòng chọn cấp độ hợp lệ cho cả file.');
+    return;
+  }
+
+  if (!confirm(`Import ${csvImportState.rows.length} dòng từ vựng cấp độ ${csvLevel}?`)) return;
 
   const originalText = importBtn.innerHTML;
   importBtn.disabled = true;
@@ -1432,8 +1585,8 @@ async function handleCsvImportClick() {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}`, {
       method: 'POST',
-      headers: sbHeaders({ 'Prefer': 'return=minimal' }),
-      body: JSON.stringify(csvImportState.rows)
+      headers: await sbAuthedHeaders({ 'Prefer': 'return=minimal' }),
+      body: JSON.stringify(csvImportState.rows.map(r => ({ ...r, jlpt_level: csvLevel })))
     });
 
     if (!res.ok) throw new Error(`Lỗi import: ${res.status}`);
@@ -1455,6 +1608,13 @@ async function handleCsvImportClick() {
 }
 
 function initCsvImportControls() {
+  const csvLevelSelect = document.getElementById('csv-vocab-level');
+  if (csvLevelSelect) {
+    fillLevelSelect(csvLevelSelect, {
+      value: resolveFormLevel(document.getElementById('filter-vocab-level')?.value)
+    });
+    csvLevelSelect.addEventListener('change', updateCsvLevelNote);
+  }
   document.getElementById('btn-csv-preview')?.addEventListener('click', handleCsvPreviewClick);
   document.getElementById('btn-csv-import')?.addEventListener('click', handleCsvImportClick);
   // Chọn file mới -> xóa preview/kết quả validate cũ, tránh import nhầm dữ liệu của file trước
@@ -1477,7 +1637,7 @@ async function deleteVocab(id) {
   try {
     const res = await fetch(`${ADMIN_CONFIG.supabaseUrl}/rest/v1/${ADMIN_CONFIG.vocabTable}?id=eq.${id}`, {
       method: 'DELETE',
-      headers: sbHeaders()
+      headers: await sbAuthedHeaders()
     });
 
     if (!res.ok) throw new Error(`Lỗi xóa từ vựng: ${res.status}`);
@@ -1527,13 +1687,28 @@ async function loadStudentAdminList() {
 
     studentAdminState.currentRows = flatRows;
 
-    // Tổng số từ vựng — dùng làm mẫu số mặc định (định nghĩa "đã học" hiện
-    // tại giống module Vocab: 1 dòng trong vocab_srs_progress = đã học/ôn
-    // ít nhất 1 lần, không phân biệt theo cấp độ ở view danh sách này).
+    // Tổng toàn bộ vocab — chỉ làm mẫu số cho học viên CHƯA có level. "Đã học"
+    // giống module Vocab: 1 dòng trong vocab_srs_progress = đã học/ôn ít nhất
+    // 1 lần; học viên có level thì chỉ đếm từ thuộc cấp độ hiện tại của họ.
+    // Cột % Vocab: mỗi học viên tính theo cấp độ HIỆN TẠI của họ (jlpt_level);
+    // học viên chưa có level -> như cũ (đếm toàn bộ vocab_srs_progress / tổng vocab).
+    // Mẫu số cache theo level (Map) để mỗi cấp độ chỉ đếm 1 lần.
     const totalVocab = await fetchTableCount(ADMIN_CONFIG.vocabTable) || 0;
+    const totalByLevel = new Map();
+    const getTotalForLevel = async (lv) => {
+      if (!lv) return totalVocab;
+      if (!totalByLevel.has(lv)) totalByLevel.set(lv, countVocabByLevel(lv));
+      return totalByLevel.get(lv);
+    };
     await Promise.all(flatRows.map(async (r) => {
       try {
-        r._learnedCount = await countStudentLearnedVocab(r.id);
+        const lv = isValidJlptLevel(r.jlpt_level) ? normalizeJlptLevel(r.jlpt_level) : null;
+        const [learned, total] = await Promise.all([
+          countStudentLearnedVocab(r.id, lv),
+          getTotalForLevel(lv)
+        ]);
+        r._learnedCount = learned;
+        r._totalVocab = total;
       } catch (err) {
         console.error(`Lỗi đếm vocab đã học cho học viên ${r.id}:`, err);
         r._learnedCount = null;
@@ -1554,33 +1729,43 @@ async function loadStudentAdminList() {
 // nhất 1 lần — unique(user_id, vocab_id) nên không đếm trùng). Đây là
 // định nghĩa "đã học" mà module Vocab hiện tại đang dùng (srMarkWordsAsLearned
 // ghi 1 dòng ngay khi từ được đưa vào phiên Flashcard đầu tiên).
-async function countStudentLearnedVocab(userId) {
-  const { count, error } = await supabaseClient
+// level (N5..N1) có giá trị -> chỉ đếm các từ thuộc cấp độ đó, lọc theo
+// vocabulary.jlpt_level bằng embed inner join của PostgREST. Cần quan hệ
+// (FK) vocab_srs_progress.vocab_id -> vocabulary.id; nếu thiếu sẽ lỗi PGRST200.
+async function countStudentLearnedVocab(userId, level = null) {
+  const useLevel = isValidJlptLevel(level);
+  let query = supabaseClient
     .from(ADMIN_CONFIG.srsProgressTable)
-    .select('id', { count: 'exact', head: true })
+    .select(useLevel ? 'id, vocabulary!inner(jlpt_level)' : 'id', { count: 'exact', head: true })
     .eq('user_id', userId);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
 
+  const { count, error } = await query;
   if (error) throw error;
   return count || 0;
 }
 
-// Đếm số từ đã đến hạn ôn hôm nay (due_date <= hôm nay) cho 1 học viên.
-async function countStudentDueToday(userId) {
+// Đếm số từ đã đến hạn ôn hôm nay (due_date <= hôm nay) cho 1 học viên;
+// level có giá trị -> chỉ tính từ thuộc cấp độ đó (cùng quy tắc embed ở trên).
+async function countStudentDueToday(userId, level = null) {
+  const useLevel = isValidJlptLevel(level);
   const today = new Date().toISOString().split('T')[0];
-  const { count, error } = await supabaseClient
+  let query = supabaseClient
     .from(ADMIN_CONFIG.srsProgressTable)
-    .select('id', { count: 'exact', head: true })
+    .select(useLevel ? 'id, vocabulary!inner(jlpt_level)' : 'id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .lte('due_date', today);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
 
+  const { count, error } = await query;
   if (error) throw error;
   return count || 0;
 }
 
-// Tổng số từ vựng theo đúng cấp độ (jlpt_level) học viên đang học — dùng
-// làm mẫu số ở khu vực Chi tiết học viên, khác với tổng toàn bộ vocab dùng
-// ở bảng danh sách. Nếu học viên chưa có level hoặc bảng vocabulary chưa có
-// cột level, fallback về tổng toàn bộ vocab.
+// Tổng số từ vựng của MỘT cấp độ (vocabulary.jlpt_level) — mẫu số cho cột
+// % Vocab ở danh sách (cấp độ hiện tại của từng học viên) và cho khu vực
+// Chi tiết học viên (cấp độ đang xem). level rỗng -> tổng toàn bộ vocab;
+// lỗi truy vấn -> cũng fallback về tổng toàn bộ vocab.
 async function countVocabByLevel(jlptLevel) {
   if (!jlptLevel) return await fetchTableCount(ADMIN_CONFIG.vocabTable) || 0;
 
@@ -1588,7 +1773,7 @@ async function countVocabByLevel(jlptLevel) {
     const { count, error } = await supabaseClient
       .from(ADMIN_CONFIG.vocabTable)
       .select('id', { count: 'exact', head: true })
-      .eq('level', jlptLevel);
+      .eq('jlpt_level', jlptLevel);
 
     if (error) throw error;
     return count || 0;
@@ -1612,10 +1797,9 @@ function renderStudentAdminTable(rows) {
     return;
   }
 
-  const total = studentAdminState._totalVocab || 0;
-
   tbody.innerHTML = filtered.map(r => {
     const learned = r._learnedCount;
+    const total = (r._totalVocab !== undefined ? r._totalVocab : studentAdminState._totalVocab) || 0;
     const pct = (learned !== null && total > 0) ? Math.round((learned / total) * 100) : 0;
     const pctLabel = learned !== null ? `${pct}%` : '—';
     const activeClass = r.id === studentAdminState.activeStudentId ? 'active-row' : '';
@@ -1654,43 +1838,73 @@ async function selectStudentRow(userId) {
   const view = document.getElementById('student-progress-view');
   if (view) view.style.display = 'block';
 
+  const changeLevelBtn = document.getElementById('sp-change-level-btn');
+  if (changeLevelBtn) changeLevelBtn.disabled = false;
+
   document.getElementById('sp-student-name').textContent = row.full_name || '(chưa có tên)';
   document.getElementById('sp-student-level').textContent = row.jlpt_level ? `Level ${row.jlpt_level}` : 'Chưa có level';
+
+  // Bộ chọn "Xem theo cấp độ": mặc định = cấp độ hiện tại của học viên (trống -> N3).
+  const viewLevel = resolveFormLevel(row.jlpt_level);
+  fillLevelSelect(document.getElementById('sp-level-view-select'), { value: viewLevel });
+
+  view.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  await refreshStudentProgress(userId, viewLevel);
+}
+
+// Tải số liệu tiến độ + kết quả quiz của 1 học viên theo cấp độ đang xem.
+// Dùng seq để bỏ qua kết quả cũ khi admin đổi học viên/cấp độ nhanh.
+async function refreshStudentProgress(userId, level) {
+  const seq = (studentAdminState.detailSeq = (studentAdminState.detailSeq || 0) + 1);
+  const isStale = () => seq !== studentAdminState.detailSeq;
+
   document.getElementById('sp-vocab-fraction').textContent = 'Đang tải...';
   document.getElementById('sp-vocab-progress-fill').style.width = '0%';
   document.getElementById('sp-due-today').textContent = '—';
   const quizResultsEl = document.getElementById('sp-quiz-results');
   if (quizResultsEl) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">Đang tải...</div>`;
 
-  view.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
   try {
-    await loadStudentDetail(userId, true, row.jlpt_level);
+    await loadStudentDetail(userId, true, level, isStale);
   } catch (err) {
     console.error('Lỗi tải chi tiết học viên:', err);
-    document.getElementById('sp-vocab-fraction').textContent = '❌ Lỗi tải dữ liệu';
+    if (!isStale()) document.getElementById('sp-vocab-fraction').textContent = '❌ Lỗi tải dữ liệu';
   }
 
   // Tách try/catch riêng — lỗi tải kết quả quiz không được làm hỏng phần
   // đã tải thành công ở trên.
   try {
-    await loadStudentQuizResults(userId);
+    await loadStudentQuizResults(userId, level, isStale);
   } catch (err) {
     console.error('Lỗi tải kết quả quiz học viên:', err);
-    if (quizResultsEl) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">❌ Không tải được kết quả quiz.</div>`;
+    if (quizResultsEl && !isStale()) quizResultsEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">❌ Không tải được kết quả quiz.</div>`;
   }
+}
+
+// Tính lại % Vocab (cột danh sách) của 1 học viên theo cấp độ hiện tại của họ.
+async function refreshStudentRowProgress(row) {
+  const lv = isValidJlptLevel(row.jlpt_level) ? normalizeJlptLevel(row.jlpt_level) : null;
+  const [learned, total] = await Promise.all([
+    countStudentLearnedVocab(row.id, lv),
+    lv ? countVocabByLevel(lv) : fetchTableCount(ADMIN_CONFIG.vocabTable)
+  ]);
+  row._learnedCount = learned;
+  row._totalVocab = total || 0;
 }
 
 // Dùng chung cho Admin xem (isAdminView=true mặc định, ghi vào #sp-*) và
 // Dashboard học viên tự xem (Prompt 3.3 gọi loadStudentDetail(userId) với
 // isAdminView=false hoặc bỏ qua render DOM #sp-*, tự xử lý UI riêng).
-async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null) {
+async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null, isStale = null) {
   const totalVocab = await countVocabByLevel(jlptLevel);
 
   const [learnedCount, dueToday] = await Promise.all([
-    countStudentLearnedVocab(userId),
-    countStudentDueToday(userId)
+    countStudentLearnedVocab(userId, jlptLevel),
+    countStudentDueToday(userId, jlptLevel)
   ]);
+
+  if (isStale && isStale()) return null;
 
   if (isAdminView) {
     const pct = totalVocab > 0 ? Math.round((learnedCount / totalVocab) * 100) : 0;
@@ -1716,17 +1930,24 @@ async function loadStudentDetail(userId, isAdminView = true, jlptLevel = null) {
 // Dùng supabaseClient.from(...) (JWT session admin) thay vì fetch + sbHeaders()
 // anon key trần, vì quiz_attempts có RLS theo user_id — giống pattern
 // countStudentLearnedVocab()/countStudentDueToday() ở trên.
-async function loadStudentQuizResults(userId) {
+async function loadStudentQuizResults(userId, level = null, isStale = null) {
   const container = document.getElementById('sp-quiz-results');
   if (!container) return;
 
-  const { data: rows, error } = await supabaseClient
+  // level có giá trị -> embed inner join, chỉ lấy câu quiz của từ thuộc cấp độ đó
+  // (các dòng của từ đã bị xóa không có level nên không xuất hiện ở chế độ lọc).
+  const useLevel = isValidJlptLevel(level);
+  let query = supabaseClient
     .from('quiz_attempts')
-    .select('is_correct, answered_at, vocabulary(unit, part)')
-    .eq('user_id', userId)
-    .order('answered_at', { ascending: false });
+    .select(useLevel
+      ? 'is_correct, answered_at, vocabulary!inner(unit, part, jlpt_level)'
+      : 'is_correct, answered_at, vocabulary(unit, part)')
+    .eq('user_id', userId);
+  if (useLevel) query = query.eq('vocabulary.jlpt_level', normalizeJlptLevel(level));
+  const { data: rows, error } = await query.order('answered_at', { ascending: false });
 
   if (error) throw error;
+  if (isStale && isStale()) return;
 
   if (!rows || rows.length === 0) {
     container.innerHTML = `<div class="empty-state" style="padding:20px 0;">Học viên chưa làm bài Quiz nào.</div>`;
@@ -1873,6 +2094,125 @@ function initStudentFormControls() {
   document.getElementById('student-form-cancel-btn')?.addEventListener('click', closeStudentForm);
   document.getElementById('student-form-overlay')?.addEventListener('click', closeStudentForm);
   document.getElementById('student-form')?.addEventListener('submit', submitStudentInfo);
+
+  // Đổ options N5..N1; giữ option rỗng "— Chọn Level —" (value "") vì trường bắt buộc.
+  fillLevelSelect(document.getElementById('student-level'), {
+    includeAll: true,
+    allLabel: '— Chọn Level —',
+    value: ''
+  });
+
+  // Admin đổi cấp độ XEM tiến độ (không đổi jlpt_level của học viên).
+  document.getElementById('sp-level-view-select')?.addEventListener('change', (e) => {
+    const id = studentAdminState.activeStudentId;
+    if (id && isValidJlptLevel(e.target.value)) refreshStudentProgress(id, e.target.value);
+  });
+
+  document.getElementById('sp-change-level-btn')?.addEventListener('click', () => {
+    if (studentAdminState.activeStudentId) changeStudentLevel(studentAdminState.activeStudentId);
+  });
+}
+
+// Hộp thoại nhỏ chọn cấp độ MỚI (tạo động, tái dùng class .admin-overlay).
+// Trả về Promise<string|null>: cấp độ được chọn, hoặc null nếu hủy.
+function promptStudentNewLevel(studentName, currentLevel) {
+  return new Promise((resolve) => {
+    const choices = JLPT_LEVELS.filter((lv) => lv !== currentLevel);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'admin-overlay';
+    overlay.style.display = 'flex';
+    overlay.style.alignItems = 'center';
+    overlay.style.justifyContent = 'center';
+    overlay.style.zIndex = '1000';
+
+    const box = document.createElement('div');
+    box.className = 'admin-panel-card';
+    box.style.cssText = 'background:#fff; padding:20px; border-radius:10px; min-width:300px; max-width:90vw; box-shadow:0 10px 30px rgba(0,0,0,.25);';
+    box.innerHTML = `
+      <h3 style="margin:0 0 6px;">Chuyển cấp độ</h3>
+      <p class="admin-hint-text" style="margin:0 0 12px;">
+        ${escHtml(studentName || '(chưa có tên)')} — hiện tại: <strong>${escHtml(currentLevel || 'chưa có')}</strong>
+      </p>
+      <div class="admin-form-group">
+        <label for="change-level-select">Cấp độ mới</label>
+        <select id="change-level-select">
+          ${choices.map((lv) => `<option value="${escHtml(lv)}">${escHtml(lv)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="admin-form-actions">
+        <button type="button" class="btn btn-outline" data-act="cancel">Hủy</button>
+        <button type="button" class="btn btn-primary" data-act="ok">Tiếp tục</button>
+      </div>
+    `;
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    const finish = (val) => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      resolve(val);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') finish(null); };
+    document.addEventListener('keydown', onKey);
+
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) finish(null); });
+    box.querySelector('[data-act="cancel"]').addEventListener('click', () => finish(null));
+    box.querySelector('[data-act="ok"]').addEventListener('click', () => {
+      finish(box.querySelector('#change-level-select').value || null);
+    });
+  });
+}
+
+// Chuyển cấp độ học viên (lên hoặc xuống). Chỉ UPDATE profiles.jlpt_level;
+// không ghi thời điểm chuyển, không đụng bảng khác.
+async function changeStudentLevel(userId) {
+  const row = studentAdminState.currentRows.find(r => r.id === userId);
+  if (!row) return;
+
+  const oldLevel = row.jlpt_level || '';
+  const name = row.full_name || '(chưa có tên)';
+
+  const newLevel = await promptStudentNewLevel(name, oldLevel);
+  if (!newLevel || !isValidJlptLevel(newLevel) || newLevel === oldLevel) return;
+
+  const ok = confirm(
+    `Chuyển ${name} từ ${oldLevel || 'chưa có cấp độ'} sang ${newLevel}? ` +
+    `Nội dung và nhắc của cấp độ cũ sẽ bị ẩn với học viên; KHÔNG mất dữ liệu học/kết quả ` +
+    `và có thể chuyển lại bất cứ lúc nào.`
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('sp-change-level-btn');
+  if (btn) btn.disabled = true;
+
+  try {
+    const { data, error } = await supabaseClient
+      .from(ADMIN_CONFIG.profilesTable)
+      .update({ jlpt_level: newLevel })
+      .eq('id', userId)
+      .select();
+
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      alert('Không chuyển được cấp độ: không có dòng nào được cập nhật (có thể thiếu quyền hoặc tài khoản không tồn tại). Cấp độ giữ nguyên.');
+      return;
+    }
+
+    row.jlpt_level = newLevel;
+    const levelEl = document.getElementById('sp-student-level');
+    if (levelEl) levelEl.textContent = `Level ${newLevel}`;
+    try { await refreshStudentRowProgress(row); } catch (e) { console.error('Lỗi tính lại % Vocab:', e); }
+    renderStudentAdminTable(studentAdminState.currentRows);
+
+    // Tải lại chi tiết theo cấp độ mới (Bước 11 sẽ nối thêm số liệu theo cấp độ).
+    await selectStudentRow(userId);
+  } catch (err) {
+    console.error('Lỗi chuyển cấp độ học viên:', err);
+    alert('Có lỗi khi chuyển cấp độ. Cấp độ giữ nguyên, vui lòng thử lại.');
+  } finally {
+    if (btn) btn.disabled = !studentAdminState.activeStudentId;
+  }
 }
 
 // ============================================================

@@ -19,11 +19,11 @@ const PASSAGE_PAGE_SIZE = 50;
 // Select đầy đủ cho 1 câu hỏi — đủ field đổ vào form Sửa/Nhân bản
 // (choices, correct_answer, audio_url, difficulty, passage_id...).
 const QUESTION_FULL_SELECT = 'id,skill_id,question_type,question_text,choices,correct_answer,'
-  + 'audio_url,explanation,difficulty,passage_id,created_at,skills(name)';
+  + 'audio_url,explanation,difficulty,passage_id,jlpt_level,created_at,skills(name)';
 
 // Select cột nhẹ cho bảng danh sách (explanation chỉ để hiện dấu ✓ "có feedback").
-// Dùng cho bảng danh sách, chỉ mục tìm kiếm không dùng (chỉ lấy 3 cột riêng).
-const QUESTION_LIST_SELECT = 'id,skill_id,question_type,question_text,explanation,created_at,skills(name)';
+// Dùng cho bảng danh sách; chỉ mục tìm kiếm không dùng (chỉ lấy 4 cột riêng).
+const QUESTION_LIST_SELECT = 'id,skill_id,question_type,question_text,explanation,jlpt_level,created_at,skills(name)';
 
 const questionsAdminState = {
   // currentRows chỉ là các dòng của TRANG hiện tại (tối đa QUESTION_PAGE_SIZE
@@ -33,8 +33,8 @@ const questionsAdminState = {
   totalCount: 0,      // tổng số câu khớp bộ lọc (dùng khi phân trang ở server)
   clientRows: null,   // toàn bộ tập kết quả khi lọc theo đề thi (null = không lọc đề)
   searchIndexPromise: null, // đang dựng chỉ mục (tránh dựng trùng)
-  searchIndex: null,  // chỉ mục tìm kiếm {id, skillId, plain} dựng khi người dùng gõ tìm
-  selectedSkillById: new Map(), // id câu đã tick -> { skillId, skillName }
+  searchIndex: null,  // chỉ mục tìm kiếm {id, skillId, level, plain} dựng khi người dùng gõ tìm
+  selectedSkillById: new Map(), // id câu đã tick -> { skillId, skillName, jlptLevel }
   loadSeq: 0,         // số thứ tự lần tải, bỏ qua phản hồi cũ
   currentPage: 1,     // trang hiện tại của bảng câu hỏi (50 items/trang)
   selectedIds: new Set(), // id các câu hỏi đang được tick chọn (bulk actions)
@@ -287,12 +287,15 @@ function toggleQuestionPassageField() {
 // vì danh sách quá dài làm URL vượt giới hạn (PostgREST/hạ tầng trả 400); việc
 // loại trừ được lọc phía client trong loadQuestionAdminList().
 // Chuỗi tham số lọc dùng chung (kỹ năng + danh sách id theo đề thi). Trả về
-// rỗng hoặc bắt đầu bằng '&'. Tách riêng để sau này chỉ cần thêm tham số
-// lọc mới (vd level) ở 1 chỗ.
+// rỗng hoặc bắt đầu bằng '&'. Tách riêng để thêm tham số lọc mới ở 1 chỗ.
+// Gồm cả lọc cấp độ (cột jlpt_level) — các luồng lọc đề thi / "Chưa gắn vào đề nào"
+// thừa hưởng điều kiện này qua URL.
 function buildQuestionFilterParams(matchedIds) {
   const skillFilter = document.getElementById('filter-question-skill')?.value || '';
+  const levelFilter = document.getElementById('filter-question-level')?.value || '';
   let params = '';
   if (skillFilter) params += `&skill_id=eq.${encodeURIComponent(skillFilter)}`;
+  if (isValidJlptLevel(levelFilter)) params += `&jlpt_level=eq.${encodeURIComponent(normalizeJlptLevel(levelFilter))}`;
   if (Array.isArray(matchedIds)) params += `&id=in.(${matchedIds.join(',')})`;
   return params;
 }
@@ -443,7 +446,7 @@ async function loadQuestionAdminList({ keepPage = false, keepIndex = false } = {
   }
 }
 
-// Chỉ mục tìm kiếm: CHỈ 3 cột (id, skill_id, question_text), tải 1 lần rồi
+// Chỉ mục tìm kiếm: CHỈ 4 cột (id, skill_id, jlpt_level, question_text), tải 1 lần rồi
 // dùng lại cho mọi lần gõ. Bị làm mới (searchIndex = null) ở loadQuestionAdminList()
 // trừ khi keepIndex. Thứ tự mảng = thứ tự sắp xếp hiện tại (created_at, id).
 async function ensureQuestionSearchIndex() {
@@ -453,12 +456,13 @@ async function ensureQuestionSearchIndex() {
 
   const sortDir = document.getElementById('sort-question-created')?.value === 'asc' ? 'asc' : 'desc';
   const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/question_bank`
-    + `?select=id,skill_id,question_text&order=created_at.${sortDir},id.asc`;
+    + `?select=id,skill_id,jlpt_level,question_text&order=created_at.${sortDir},id.asc`;
 
   const p = fetchAllRowsPaged(url).then(rows => {
     const index = rows.map(r => ({
       id: String(r.id),
       skillId: r.skill_id,
+      level: r.jlpt_level,
       plain: stripHtmlInert(r.question_text).toLowerCase()
     }));
     // Nếu giữa chừng chỉ mục đã bị reset (đổi sort/dữ liệu) thì không ghi đè.
@@ -521,7 +525,7 @@ async function refreshQuestionPage() {
       }
       state.currentRows = rows;
     } else {
-      // Có từ khóa, không lọc đề: tìm trên chỉ mục 3 cột, rồi chỉ tải đúng
+      // Có từ khóa, không lọc đề: tìm trên chỉ mục 4 cột, rồi chỉ tải đúng
       // 50 dòng của trang hiện tại theo id.
       if (!state.searchIndex) {
         const tbody = document.getElementById('question-table-body');
@@ -531,8 +535,12 @@ async function refreshQuestionPage() {
       if (seq !== state.loadSeq) return;
 
       const skillFilter = document.getElementById('filter-question-skill')?.value || '';
+      const levelFilterRaw = document.getElementById('filter-question-level')?.value || '';
+      const levelFilter = isValidJlptLevel(levelFilterRaw) ? normalizeJlptLevel(levelFilterRaw) : '';
       const matched = index.filter(e =>
-        (!skillFilter || String(e.skillId) === String(skillFilter)) && e.plain.includes(keyword)
+        (!skillFilter || String(e.skillId) === String(skillFilter)) &&
+        (!levelFilter || e.level === levelFilter) &&
+        e.plain.includes(keyword)
       );
       state.totalCount = matched.length;
       const lastPage = Math.max(1, Math.ceil(state.totalCount / QUESTION_PAGE_SIZE));
@@ -640,7 +648,7 @@ function setQuestionSelected(id, checked) {
     const row = state.currentRows.find(r => String(r.id) === key);
     if (!row) return;
     state.selectedIds.add(key);
-    state.selectedSkillById.set(key, { skillId: row.skill_id, skillName: row.skills?.name || '' });
+    state.selectedSkillById.set(key, { skillId: row.skill_id, skillName: row.skills?.name || '', jlptLevel: row.jlpt_level });
   } else {
     state.selectedIds.delete(key);
     state.selectedSkillById.delete(key);
@@ -849,6 +857,27 @@ const bulkExamState = {
   skillGroups: [] // [{ skillId, skillName, questionIds: [], sectionId, subsectionId }]
 };
 
+// Đếm các câu đã tick theo cấp độ (jlptLevel lấy từ selectedSkillById; thiếu -> N3).
+function getBulkSelectedLevelCounts() {
+  const counts = new Map();
+  Array.from(questionsAdminState.selectedIds).forEach(id => {
+    const info = questionsAdminState.selectedSkillById.get(String(id));
+    const lv = resolveFormLevel(info?.jlptLevel);
+    counts.set(lv, (counts.get(lv) || 0) + 1);
+  });
+  return counts;
+}
+
+// Thông báo lỗi nếu có câu đã tick KHÁC cấp độ với đề; '' nếu khớp hết.
+function getBulkExamLevelMismatchMessage(exam) {
+  if (!exam) return '';
+  const examLevel = resolveFormLevel(exam.jlpt_level);
+  const bad = Array.from(getBulkSelectedLevelCounts().entries()).filter(([lv]) => lv !== examLevel);
+  if (bad.length === 0) return '';
+  const parts = bad.map(([lv, n]) => `${n} câu hỏi cấp độ ${lv}`).join(', ');
+  return `${parts} không khớp đề cấp độ ${examLevel}. Bỏ chọn các câu đó hoặc chọn đề khác.`;
+}
+
 function openBulkExamModal() {
   const ids = Array.from(questionsAdminState.selectedIds);
   if (ids.length === 0) return;
@@ -870,11 +899,14 @@ function openBulkExamModal() {
   const summaryEl = document.getElementById('question-bulk-exam-summary');
   if (summaryEl) {
     const skillsText = bulkExamState.skillGroups.map(g => `${g.skillName} (${g.questionIds.length})`).join(', ');
-    summaryEl.textContent = `Đang thêm ${ids.length} câu hỏi — gồm: ${skillsText}`;
+    const levelsText = Array.from(getBulkSelectedLevelCounts().keys()).join(', ');
+    summaryEl.textContent = `Đang thêm ${ids.length} câu hỏi — gồm: ${skillsText} · cấp độ: ${levelsText}`;
   }
 
   const errorEl = document.getElementById('question-bulk-exam-error');
   if (errorEl) errorEl.textContent = '';
+  const bulkConfirmBtn = document.getElementById('question-bulk-exam-confirm-btn');
+  if (bulkConfirmBtn) bulkConfirmBtn.disabled = false;
 
   const groupsWrap = document.getElementById('question-bulk-exam-skill-groups');
   if (groupsWrap) groupsWrap.innerHTML = '';
@@ -935,6 +967,12 @@ async function onBulkExamSelectChange() {
 
   bulkExamState.skillGroups.forEach(g => { g.sectionId = ''; g.subsectionId = ''; });
 
+  // Reset trạng thái lỗi/nút của lần chọn đề trước
+  const bulkErrorEl = document.getElementById('question-bulk-exam-error');
+  const bulkConfirmBtn = document.getElementById('question-bulk-exam-confirm-btn');
+  if (bulkErrorEl) bulkErrorEl.textContent = '';
+  if (bulkConfirmBtn) bulkConfirmBtn.disabled = false;
+
   if (examId === '__create_new__') {
     groupsWrap.innerHTML = '';
     if (createWrap) createWrap.style.display = 'block';
@@ -946,6 +984,16 @@ async function onBulkExamSelectChange() {
 
   if (!examId) {
     groupsWrap.innerHTML = '';
+    return;
+  }
+
+  // Lệch cấp độ giữa câu đã tick và đề -> báo lỗi, khóa nút, không dựng khối chọn phần/dạng bài.
+  const pickedExam = examLinkState.exams.find(e => String(e.id) === String(examId));
+  const levelMsg = getBulkExamLevelMismatchMessage(pickedExam);
+  if (levelMsg) {
+    groupsWrap.innerHTML = '';
+    if (bulkErrorEl) bulkErrorEl.textContent = levelMsg;
+    if (bulkConfirmBtn) bulkConfirmBtn.disabled = true;
     return;
   }
 
@@ -1076,6 +1124,15 @@ async function handleBulkExamCreateConfirm() {
     return;
   }
 
+  // Cấp độ của đề mới = cấp độ chung của các câu đã tick; lẫn nhiều cấp độ -> không tạo.
+  const levelCounts = getBulkSelectedLevelCounts();
+  if (levelCounts.size !== 1) {
+    const detail = Array.from(levelCounts.entries()).map(([lv, n]) => `${n} câu ${lv}`).join(', ');
+    if (errorEl) errorEl.textContent = `Các câu đã chọn thuộc nhiều cấp độ (${detail}); không thể tạo đề chung. Bỏ chọn để chỉ còn một cấp độ.`;
+    return;
+  }
+  const newExamLevel = Array.from(levelCounts.keys())[0];
+
   const originalText = confirmBtn.textContent;
   confirmBtn.disabled = true;
   confirmBtn.textContent = 'Đang tạo...';
@@ -1087,6 +1144,7 @@ async function handleBulkExamCreateConfirm() {
       body: JSON.stringify({
         title,
         exam_type: examType,
+        jlpt_level: newExamLevel,
         pass_threshold_pct: threshold,
         is_published: false
       })
@@ -1555,6 +1613,15 @@ async function handleBulkExamConfirm() {
     return;
   }
 
+  // Kiểm tra cấp độ LẦN NỮA ngay trước khi thêm (phòng trạng thái đã đổi sau khi chọn đề).
+  const confirmExam = examLinkState.exams.find(e => String(e.id) === String(examId));
+  const confirmLevelMsg = getBulkExamLevelMismatchMessage(confirmExam);
+  if (confirmLevelMsg) {
+    if (errorEl) errorEl.textContent = confirmLevelMsg;
+    if (confirmBtn) confirmBtn.disabled = true;
+    return;
+  }
+
   const missing = bulkExamState.skillGroups.filter(g => !g.subsectionId);
   if (missing.length > 0) {
     if (errorEl) errorEl.textContent = `Vui lòng chọn dạng bài cho: ${missing.map(g => g.skillName).join(', ')}.`;
@@ -1670,6 +1737,23 @@ function initQuestionSkillFilter() {
   });
 }
 
+// Đổ ô lọc cấp độ (chỉ đổ lần đầu để giữ lựa chọn khi quay lại tab). Mặc định "Tất cả cấp độ".
+function populateQuestionLevelFilter() {
+  const select = document.getElementById('filter-question-level');
+  if (!select || select.options.length > 1) return;
+  fillLevelSelect(select, { includeAll: true, value: '' });
+}
+
+// Đổi cấp độ: bỏ tick, về trang 1; giữ chỉ mục tìm kiếm (đã có cột cấp độ) nên không tải lại.
+function initQuestionLevelFilter() {
+  const select = document.getElementById('filter-question-level');
+  if (!select) return;
+  select.addEventListener('change', () => {
+    clearQuestionSelection();
+    loadQuestionAdminList({ keepIndex: true });
+  });
+}
+
 function initQuestionExamFilter() {
   const select = document.getElementById('filter-question-exam');
   if (!select) return;
@@ -1692,6 +1776,7 @@ function initQuestionSortControl() {
 // lazy-load giống pattern vocab/students, tránh gọi Supabase thừa.
 async function loadQuestionsSection() {
   await populateQuestionSkillFilter();
+  populateQuestionLevelFilter();
   await populateQuestionExamFilter();
   await populateQuestionFormSkillDropdown();
   await populateQuestionFormPassageDropdown();
@@ -1713,6 +1798,7 @@ const questionFormState = {
   mode: 'create',    // 'create' | 'edit'
   editingId: null,   // id câu hỏi đang sửa (chỉ có giá trị khi mode === 'edit')
   audioUploading: false, // true trong lúc file audio đang upload dở — chặn submit để tránh lưu thiếu audio_url
+  originalLevel: null, // cấp độ của câu lúc mở form sửa (null khi tạo/nhân bản) — để biết có đổi cấp độ không
   choiceImages: ['', '', '', ''] // public URL ảnh (nếu có) cho từng đáp án 0-3, rỗng = đáp án đang dùng chữ
 };
 
@@ -1899,6 +1985,12 @@ function resetQuestionForm() {
   const form = document.getElementById('question-form');
   if (form) form.reset();
 
+  // Cấp độ mặc định = cấp độ đang lọc ở danh sách câu hỏi (hoặc N3 nếu "Tất cả cấp độ").
+  // Mode sửa/nhân bản sẽ ghi đè bằng cấp độ của câu gốc (populateQuestionFormFromRow).
+  fillLevelSelect(document.getElementById('question-level'), {
+    value: resolveFormLevel(document.getElementById('filter-question-level')?.value)
+  });
+
   document.getElementById('question-form-id').value = '';
   document.getElementById('question-form-passage-id').value = '';
   document.getElementById('question-form-error').textContent = '';
@@ -1944,6 +2036,8 @@ function resetQuestionForm() {
 // tự upload file mới, tránh 2 câu hỏi vô tình dùng chung 1 file audio.
 function populateQuestionFormFromRow(row, includeAudio) {
   document.getElementById('question-skill').value = row.skill_id ?? '';
+  // Thiếu/không hợp lệ -> N3 (khớp DEFAULT của cột jlpt_level)
+  document.getElementById('question-level').value = resolveFormLevel(row.jlpt_level);
   document.getElementById('question-type').value = row.question_type ?? 'multiple_choice';
   document.getElementById('question-text').innerHTML = row.question_text || '';
   document.getElementById('question-form-passage-id').value = row.passage_id ?? '';
@@ -2023,7 +2117,7 @@ async function fetchExamsList() {
   // Lấy cả nháp lẫn published — admin cần thấy hết để gắn câu hỏi vào đề
   // đang soạn dở. RLS bảng exams yêu cầu auth (giống question_bank) nên
   // dùng sbAuthedHeaders() thay vì sbHeaders().
-  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,exam_type,is_published&order=created_at.desc`;
+  const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exams?select=id,title,exam_type,jlpt_level,is_published&order=created_at.desc`;
   const res = await fetch(url, { headers: await sbAuthedHeaders() });
   if (!res.ok) throw new Error(`Lỗi tải danh sách đề thi: ${res.status}`);
 
@@ -2039,7 +2133,8 @@ async function fetchExamsList() {
 function formatExamOptionLabel(exam) {
   const typeLabel = exam.exam_type === 'skill' ? 'Skill' : exam.exam_type === 'full' ? 'Full' : '—';
   const draftSuffix = exam.is_published ? '' : ' (nháp)';
-  return `${escHtml(exam.title)} (${typeLabel})${draftSuffix}`;
+  const levelLabel = isValidJlptLevel(exam.jlpt_level) ? ` · ${normalizeJlptLevel(exam.jlpt_level)}` : '';
+  return `${escHtml(exam.title)} (${typeLabel}${levelLabel})${draftSuffix}`;
 }
 
 async function fetchExamSections(examId) {
@@ -2146,6 +2241,11 @@ function injectExamLinkBlockIfNeeded() {
     const examId = document.getElementById('question-exam-select')?.value;
     if (examId && examId !== '__create_new__') loadExamLinkSections(examId);
   });
+  // Đổi Cấp độ của câu hỏi -> tính lại khớp/lệch với đề đang chọn.
+  document.getElementById('question-level')?.addEventListener('change', () => {
+    const examId = document.getElementById('question-exam-select')?.value;
+    if (examId && examId !== '__create_new__') loadExamLinkSections(examId);
+  });
 }
 
 async function populateExamLinkExamDropdown() {
@@ -2232,6 +2332,7 @@ async function handleExamCreateConfirm() {
       body: JSON.stringify({
         title,
         exam_type: examType,
+        jlpt_level: resolveFormLevel(document.getElementById('question-level')?.value), // đề mới cùng cấp độ với câu hỏi
         pass_threshold_pct: threshold,
         is_published: false
       })
@@ -2288,11 +2389,39 @@ function handleExamCreateCancel() {
 //   người dùng chọn gì), rồi so skill_id của section với skill đang chọn:
 //   khớp -> nạp thẳng dropdown "Chọn dạng bài"; không khớp -> báo lỗi rõ
 //   ràng, ẩn dropdown dạng bài.
+// Thông báo nếu cấp độ câu hỏi đang tạo/sửa (#question-level) khác cấp độ đề; '' nếu khớp.
+function getExamLinkLevelMismatchMessage(exam) {
+  if (!exam) return '';
+  const examLevel = resolveFormLevel(exam.jlpt_level);
+  const questionLevel = resolveFormLevel(document.getElementById('question-level')?.value);
+  return examLevel === questionLevel
+    ? ''
+    : `Đề này thuộc cấp độ ${examLevel}, không khớp với câu hỏi ${questionLevel} đang tạo`;
+}
+
 async function loadExamLinkSections(examId) {
   const sectionSelect = document.getElementById('question-exam-section-select');
   const emptyMsg = document.getElementById('question-exam-section-empty-msg');
   const subsectionWrap = document.getElementById('question-exam-subsection-wrap');
   const currentSkillId = document.getElementById('question-skill')?.value;
+
+  // Lệch cấp độ -> báo lỗi, xóa/ẩn phần + dạng bài đã chọn (không cho gắn).
+  const levelExam = examLinkState.exams.find(e => String(e.id) === String(examId));
+  const levelMsg = getExamLinkLevelMismatchMessage(levelExam);
+  if (levelMsg) {
+    if (sectionSelect) {
+      sectionSelect.innerHTML = '<option value="">— Chọn phần —</option>';
+      sectionSelect.style.display = 'none';
+    }
+    const subSelect = document.getElementById('question-exam-subsection-select');
+    if (subSelect) subSelect.innerHTML = '<option value="">— Chọn dạng bài —</option>';
+    if (subsectionWrap) subsectionWrap.style.display = 'none';
+    if (emptyMsg) {
+      emptyMsg.textContent = levelMsg;
+      emptyMsg.style.display = 'block';
+    }
+    return;
+  }
 
   if (!currentSkillId) {
     if (sectionSelect) {
@@ -2492,7 +2621,7 @@ function resetExamLinkBlock() {
 async function fetchQuestionExamUsage(questionId) {
   const url = `${ADMIN_CONFIG.supabaseUrl}/rest/v1/exam_questions`
     + `?question_id=eq.${encodeURIComponent(questionId)}`
-    + `&select=id,exam_subsections(instruction_text,exam_sections(title,exams(title,exam_type)))`;
+    + `&select=id,exam_subsections(instruction_text,exam_sections(title,exams(title,exam_type,jlpt_level)))`;
   const res = await fetch(url, { headers: await sbAuthedHeaders() });
   if (!res.ok) throw new Error(`Lỗi kiểm tra câu hỏi đang thuộc đề thi nào: ${res.status}`);
   return res.json();
@@ -2564,10 +2693,12 @@ function openQuestionForm(row = null, mode = 'create') {
     if (title) title.textContent = 'Sửa câu hỏi';
     setQuestionFormSubmitText('Cập nhật câu hỏi');
     if (saveContinueBtn) saveContinueBtn.style.display = 'none'; // chỉ có ở mode tạo mới
+    questionFormState.originalLevel = resolveFormLevel(row.jlpt_level); // để biết có ĐỔI cấp độ khi lưu không
     populateQuestionFormFromRow(row, /* includeAudio */ true);
     loadAndRenderQuestionExamUsage(row.id); // hiển thị đề/phần/dạng bài đang chứa câu hỏi này (nếu có)
   } else if (row && mode === 'duplicate') {
     questionFormState.mode = 'create';
+    questionFormState.originalLevel = null;
     questionFormState.editingId = null;
     if (title) title.textContent = 'Thêm câu hỏi mới (nhân bản)';
     setQuestionFormSubmitText('Lưu câu hỏi');
@@ -2575,6 +2706,7 @@ function openQuestionForm(row = null, mode = 'create') {
     populateQuestionFormFromRow(row, /* includeAudio */ false);
   } else {
     questionFormState.mode = 'create';
+    questionFormState.originalLevel = null;
     questionFormState.editingId = null;
     if (title) title.textContent = 'Thêm câu hỏi mới';
     setQuestionFormSubmitText('Lưu câu hỏi');
@@ -2692,9 +2824,14 @@ function validateAndBuildQuestionPayload() {
   const questionHasTextOrImage = !!questionTextPlain || /<img\b/i.test(questionTextHtml);
   const explanation = document.getElementById('question-explanation').value.trim();
   const difficulty = document.getElementById('question-difficulty').value;
+  const jlptLevel = document.getElementById('question-level').value;
 
   if (!skillId) {
     errorEl.textContent = 'Vui lòng chọn Kỹ năng.';
+    return null;
+  }
+  if (!isValidJlptLevel(jlptLevel)) {
+    errorEl.textContent = 'Vui lòng chọn cấp độ hợp lệ (N5–N1).';
     return null;
   }
   if (!questionHasTextOrImage) {
@@ -2758,6 +2895,7 @@ function validateAndBuildQuestionPayload() {
 
   return {
     skill_id: Number(skillId),
+    jlpt_level: normalizeJlptLevel(jlptLevel),
     question_type: questionType,
     question_text: questionTextHtml,
     audio_url: audioUrl,
@@ -2794,6 +2932,8 @@ async function saveQuestionToSupabase(payload) {
       questionsAdminState.selectedIds.delete(editedKey);
       questionsAdminState.selectedSkillById.delete(editedKey);
       updateQuestionBulkBar();
+    } else if (picked) {
+      picked.jlptLevel = payload.jlpt_level; // giữ meta tick đồng bộ khi đổi cấp độ
     }
     return { isEdit, questionId: questionFormState.editingId };
   } else {
@@ -2823,6 +2963,10 @@ async function linkQuestionToExamIfSelected(questionId) {
 
   if (!examId || !sectionId || !subsectionId) return;
 
+  // Chốt chặn cuối: không gắn câu hỏi vào đề khác cấp độ (UI đã chặn, đây là phòng hờ).
+  const linkLevelMsg = getExamLinkLevelMismatchMessage(examLinkState.exams.find(e => String(e.id) === String(examId)));
+  if (linkLevelMsg) throw new Error(`Câu hỏi đã lưu nhưng chưa gắn vào đề: ${linkLevelMsg}.`);
+
   // Đếm số câu hỏi hiện có trong dạng bài này để tính order_index tiếp theo
   // (đơn giản, đủ dùng ở quy mô 1 giáo viên soạn đề — không cần lock/transaction).
   const countRes = await fetch(
@@ -2851,6 +2995,30 @@ async function linkQuestionToExamIfSelected(questionId) {
 
 // Nút "Lưu câu hỏi" / "Cập nhật câu hỏi" (submit form mặc định) — lưu xong
 // thì đóng form, quay về danh sách.
+// Trả về true nếu được phép lưu. Chỉ hỏi khi: đang SỬA, cấp độ bị đổi, và câu đang nằm trong
+// đề có cấp độ khác cấp độ mới. Không tự gỡ câu khỏi đề.
+async function confirmQuestionLevelChangeAgainstExams(payload) {
+  const isEdit = questionFormState.mode === 'edit' && questionFormState.editingId !== null;
+  if (!isEdit || questionFormState.originalLevel === payload.jlpt_level) return true;
+
+  const errorEl = document.getElementById('question-form-error');
+  try {
+    const usage = await fetchQuestionExamUsage(questionFormState.editingId);
+    const otherLevels = usage
+      .map(r => r.exam_subsections?.exam_sections?.exams?.jlpt_level)
+      .filter(lv => resolveFormLevel(lv) !== payload.jlpt_level)
+      .map(lv => resolveFormLevel(lv));
+    if (otherLevels.length === 0) return true;
+
+    const levelsText = Array.from(new Set(otherLevels)).join('/');
+    return confirm(`Câu này đang thuộc ${otherLevels.length} đề thi cấp độ ${levelsText}; đổi cấp độ sang ${payload.jlpt_level} sẽ làm lệch với các đề đó. Vẫn lưu?`);
+  } catch (err) {
+    console.error('Lỗi kiểm tra đề đang chứa câu hỏi trước khi đổi cấp độ:', err);
+    if (errorEl) errorEl.textContent = 'Không kiểm tra được các đề đang chứa câu hỏi này nên chưa thể đổi cấp độ. Vui lòng thử lại.';
+    return false;
+  }
+}
+
 async function submitQuestionForm(e) {
   e.preventDefault();
 
@@ -2860,6 +3028,9 @@ async function submitQuestionForm(e) {
 
   const payload = validateAndBuildQuestionPayload();
   if (!payload) return;
+
+  // Sửa câu và ĐỔI cấp độ: cảnh báo nếu câu đang thuộc đề khác cấp độ mới (không tự gỡ khỏi đề).
+  if (!(await confirmQuestionLevelChangeAgainstExams(payload))) return;
 
   submitBtn.disabled = true;
   const originalText = submitBtn.innerHTML;
@@ -2882,7 +3053,7 @@ async function submitQuestionForm(e) {
 }
 
 // Nút "Lưu & Tạo tiếp" — chỉ xuất hiện ở mode tạo mới. Lưu xong KHÔNG đóng
-// form: giữ nguyên Kỹ năng + Loại câu hỏi, xóa các field còn lại (nội dung,
+// form: giữ nguyên Kỹ năng + Cấp độ + Loại câu hỏi, xóa các field còn lại (nội dung,
 // đáp án, feedback, difficulty, audio), rồi focus lại vào ô nội dung để
 // giáo viên nhập ngay câu tiếp theo.
 async function handleSaveAndContinue() {
@@ -2900,14 +3071,16 @@ async function handleSaveAndContinue() {
     const { questionId } = await saveQuestionToSupabase(payload);
     await linkQuestionToExamIfSelected(questionId); // đọc dropdown đề/phần/dạng bài trước khi bị reset bên dưới
 
-    // Giữ nguyên Kỹ năng + Loại câu hỏi hiện tại (không reset 2 dropdown này)
+    // Giữ nguyên Kỹ năng + Cấp độ + Loại câu hỏi hiện tại (không reset các dropdown này)
     const keepSkillId = document.getElementById('question-skill').value;
     const keepType = document.getElementById('question-type').value;
+    const keepLevel = document.getElementById('question-level').value;
 
     resetQuestionForm();
 
     document.getElementById('question-skill').value = keepSkillId;
     document.getElementById('question-type').value = keepType;
+    document.getElementById('question-level').value = keepLevel; // giữ cấp độ vừa chọn
     toggleQuestionTypeFields();
     toggleQuestionPassageField();
 
@@ -3610,6 +3783,7 @@ function switchQuestionsSubtab(tab) {
 document.addEventListener('DOMContentLoaded', () => {
   initQuestionSearch();
   initQuestionSkillFilter();
+  initQuestionLevelFilter();
   initQuestionExamFilter();
   initQuestionSortControl();
   initQuestionFormControls();
