@@ -1000,7 +1000,6 @@ async function editVocab(id) {
   document.getElementById('vocab-part').value = row.part;
   document.getElementById('vocab-kanji').value = row.kanji && row.kanji !== '—' ? row.kanji : '';
   document.getElementById('vocab-kana').value = row.kana || '';
-  document.getElementById('vocab-romaji').value = row.romaji || '';
   document.getElementById('vocab-hanviet').value = row.hanviet || '';
   document.getElementById('vocab-meaning').value = row.meaning || '';
   document.getElementById('vocab-example').value = row.example || '';
@@ -1036,7 +1035,6 @@ async function submitVocabForm(e) {
   const part = document.getElementById('vocab-part').value;
   const kanji = document.getElementById('vocab-kanji').value.trim();
   const kana = document.getElementById('vocab-kana').value.trim();
-  const romaji = document.getElementById('vocab-romaji').value.trim();
   const hanviet = document.getElementById('vocab-hanviet').value.trim();
   const meaning = document.getElementById('vocab-meaning').value.trim();
   const example = document.getElementById('vocab-example').value.trim();
@@ -1074,7 +1072,6 @@ async function submitVocabForm(e) {
         part,
         kanji: kanji || null,
         kana,
-        romaji: romaji || null,
         hanviet: hanviet || null,
         meaning,
         example: example || null
@@ -1099,7 +1096,6 @@ async function submitVocabForm(e) {
         word_index: vocabFormState.computedWordIndex,
         kanji: kanji || null,
         kana,
-        romaji: romaji || null,
         hanviet: hanviet || null,
         meaning,
         example: example || null
@@ -1411,9 +1407,10 @@ function initCategoryManagerControls() {
 // ============================================================
 //  6. IMPORT CSV — parse client-side bằng PapaParse (CDN, xem thẻ
 //  <script> trong index.html), validate rồi bulk insert vào Supabase.
-//  Cột kỳ vọng trong CSV: unit, part, word_index, kanji, kana, romaji,
+//  Cột kỳ vọng trong CSV: unit, part, word_index, kanji, kana,
 //  hanviet, meaning, example — KHÔNG được có cột "id" (id do Supabase
-//  tự sinh, không nhận từ file ngoài).
+//  tự sinh, không nhận từ file ngoài). Cột "romaji" (nếu file cũ còn) bị bỏ qua:
+//  không còn dùng ở giao diện; cột romaji trong bảng vocabulary giữ nguyên, không đụng.
 // ============================================================
 
 const csvImportState = {
@@ -1471,7 +1468,6 @@ function validateCsvRows(rawRows, fields) {
       word_index: wordIndex,
       kanji: (row.kanji || '').trim() || null,
       kana,
-      romaji: (row.romaji || '').trim() || null,
       hanviet: (row.hanviet || '').trim() || null,
       meaning,
       example: (row.example || '').trim() || null
@@ -1493,7 +1489,6 @@ function renderCsvPreview(rows) {
       <td>${escHtml(r.word_index)}</td>
       <td class="cell-kanji">${escHtml(r.kanji || '—')}</td>
       <td class="cell-kana">${escHtml(r.kana)}</td>
-      <td>${escHtml(r.romaji || '—')}</td>
       <td>${escHtml(r.hanviet || '—')}</td>
       <td>${escHtml(r.meaning)}</td>
       <td>${escHtml(r.example || '—')}</td>

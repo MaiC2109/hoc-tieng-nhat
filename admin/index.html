@@ -155,7 +155,7 @@
             <h3><i class="ti ti-file-import"></i> Import từ vựng qua CSV</h3>
             <p class="admin-hint-text">
               Cột kỳ vọng trong file CSV:
-              <code>unit, part, word_index, kanji, kana, romaji, hanviet, meaning, example</code>
+              <code>unit, part, word_index, kanji, kana, hanviet, meaning, example</code>
               (không cần cột <code>id</code>).
             </p>
 
@@ -182,7 +182,6 @@
                       <th style="width:40px;">#</th>
                       <th>Kanji</th>
                       <th>Kana</th>
-                      <th>Romaji</th>
                       <th>Hán Việt</th>
                       <th>Meaning</th>
                       <th>Example</th>
@@ -1129,15 +1128,9 @@
           </div>
         </div>
 
-        <div class="admin-form-row">
-          <div class="admin-form-group">
-            <label for="vocab-romaji">Romaji</label>
-            <input type="text" id="vocab-romaji" placeholder="taberu" />
-          </div>
-          <div class="admin-form-group">
-            <label for="vocab-hanviet">Hán Việt</label>
-            <input type="text" id="vocab-hanviet" placeholder="thực" />
-          </div>
+        <div class="admin-form-group">
+          <label for="vocab-hanviet">Hán Việt</label>
+          <input type="text" id="vocab-hanviet" placeholder="thực" />
         </div>
 
         <div class="admin-form-group">
