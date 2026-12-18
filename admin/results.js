@@ -628,9 +628,11 @@ async function openResultDetail(attemptId) {
 // ------------------------------------------------------------
 // Trạng thái ẩn/hiện đáp án (Part B — port từ exam.js).
 // ------------------------------------------------------------
+// Mặc định khi mở 1 attempt: HIỆN đáp án mọi câu, lọc "Tất cả". (Muốn mặc định ẩn: bỏ vòng lặp forEach.)
 function initAdminRevealState() {
   resultDetailState.revealed = {};
   resultDetailState.filter = 'all';
+  (resultDetailState.questionsReview || []).forEach(q => { resultDetailState.revealed[q.examQuestionId] = true; });
 }
 
 function isAdminQuestionRevealed(id) {
@@ -1114,9 +1116,9 @@ function renderAdminRevealControls(questionsReview) {
       <div class="exam-result-controls-group">
         <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
         <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
-          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
+          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-hide" aria-checked="false"
             onclick="onAdminRevealAllChange(false)">Ẩn</button>
-          <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
+          <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-show" aria-checked="true"
             onclick="onAdminRevealAllChange(true)">Hiện</button>
         </div>
       </div>
