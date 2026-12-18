@@ -26,6 +26,8 @@ const SKILL_CODE_LABELS = {
 state.examState = state.examState || {
   examList: [],       // danh sách đề đã join với attempt gần nhất của user
   isLoading: false,
+  availableLevels: null, // các cấp (<= cấp hiện tại) có đề đã publish; null = chưa biết (xem loadPracticeAvailableLevels)
+  viewLevel: null,    // cấp độ đang XEM ở màn Luyện đề; null = dùng cấp hiện tại (xem getExamViewLevel() trong app.js)
   activeTab: 'current', // 'current' | 'history' — tab đang chọn ở màn Luyện đề
   filters: {
     skill: 'all',   // 'all' | 'vocab' | 'kanji' | 'grammar' | 'reading' | 'listening' | 'full' — dùng chung 2 tab
@@ -56,7 +58,11 @@ state.examState = state.examState || {
   playingReviewAudioId: null,    // examQuestionId của audio đang phát ở màn Đáp án (renderResultQuestionDetail),
                                   // dùng để đổi icon play/pause đúng nút — null = không có gì đang phát
   timerActiveSectionId: null,    // section_id đang chạy đồng hồ, dùng để phát hiện khi nào cần khởi động lại timer
-  currentSectionTimerId: null    // id trả về từ setInterval, dùng để clearInterval khi đổi section
+  currentSectionTimerId: null,   // id trả về từ setInterval, dùng để clearInterval khi đổi section
+  // Trạng thái ẩn/hiện đáp án ở màn Kết quả (chỉ trong bộ nhớ, reset mỗi lần render màn kết quả):
+  //   questionsReview: danh sách câu đang xem; revealed: { [examQuestionId]: true } (không có = ẩn);
+  //   filter: 'all' | 'wrong' ('wrong' chỉ có nghĩa khi mọi câu đang hiện)
+  // resultView: { questionsReview: [], revealed: {}, filter: 'all' }
 };
 
 // ------------------------------------------------------------
@@ -87,9 +93,115 @@ async function openPracticeTest() {
   const statusFilterLabel = document.getElementById('practice-status-filter-label');
   if (statusFilterLabel) statusFilterLabel.style.display = 'flex';
 
+  // Bộ chuyển cấp độ + banner luyện tập (viewLevel giữ nguyên suốt phiên, không lưu storage).
+  renderPracticeLevelSwitch();
+  renderPracticeLevelBanner();
+  // Tra cấp thấp nào có đề đã publish (không chặn việc tải danh sách), xong thì vẽ lại bộ chuyển.
+  loadPracticeAvailableLevels().then(renderPracticeLevelSwitch);
+
   renderPracticeTestLoading();
   await loadExamListWithAttempts();
   renderPracticeTestList();
+}
+
+// ------------------------------------------------------------
+// Bộ chuyển cấp độ XEM đề ở màn Luyện đề. Các nút lấy từ getSelectableLevels()
+// (cấp <= cấp hiện tại, cao -> thấp); chỉ hiện khi có >= 2 lựa chọn. Nằm trong
+// #section-practice nên tự ẩn khi sang màn làm bài / kết quả (panel khác).
+// ------------------------------------------------------------
+// Các cấp (<= cấp hiện tại) đang có ít nhất 1 đề đã publish và tới ngày mở.
+// Lưu ở state.examState.availableLevels; null = chưa biết/lỗi -> hiện mọi cấp được chọn.
+async function loadPracticeAvailableLevels() {
+  try {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const { data, error } = await supabaseClient
+      .from('exams')
+      .select('jlpt_level')
+      .eq('is_published', true)
+      .or(`available_from.is.null,available_from.lte.${todayStr}`)
+      .in('jlpt_level', getSelectableLevels());
+    if (error) throw error;
+    state.examState.availableLevels = [...new Set((data || []).map(r => r.jlpt_level))];
+  } catch (err) {
+    console.warn('Không tải được các cấp có đề, hiện đủ các cấp:', err);
+    state.examState.availableLevels = null;
+  }
+}
+
+// Cấp hiện tại và cấp đang xem luôn có mặt; cấp thấp hơn chỉ hiện khi có đề.
+function getPracticeSwitchLevels() {
+  const avail = state.examState.availableLevels;
+  const keep = new Set([getCurrentLevel(), getExamViewLevel()]);
+  return getSelectableLevels().filter(lv => keep.has(lv) || !avail || avail.includes(lv));
+}
+
+function renderPracticeLevelSwitch() {
+  const box = document.getElementById('practice-level-switch');
+  if (!box) return;
+
+  const levels = getPracticeSwitchLevels();
+  if (levels.length < 2) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  const viewLevel = getExamViewLevel();
+  box.innerHTML = `<span class="practice-level-label">Cấp độ:</span>` + levels.map(lv => `
+    <button type="button" class="practice-level-btn${lv === viewLevel ? ' active' : ''}"
+      onclick="selectPracticeLevel('${lv}')">${lv}</button>
+  `).join('');
+  box.style.display = 'flex';
+}
+
+// Banner nhắc đang ở chế độ luyện tập (xem đề cấp thấp hơn cấp hiện tại).
+function renderPracticeLevelBanner() {
+  const banner = document.getElementById('practice-level-banner');
+  if (!banner) return;
+
+  if (!isFreePracticeExamView()) {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+    return;
+  }
+
+  const current = getCurrentLevel();
+  banner.innerHTML = `
+    <span>Đang xem đề ${getExamViewLevel()} — chế độ luyện tập: không tính lịch làm lại, không nhắc.</span>
+    <button type="button" class="btn btn-outline" onclick="selectPracticeLevel('${current}')">Về ${current}</button>
+  `;
+  banner.style.display = 'flex';
+}
+
+// Bấm 1 cấp: đặt viewLevel (chỉ trong state, KHÔNG lưu localStorage/sessionStorage —
+// tải lại trang là về cấp hiện tại), cập nhật nút + banner rồi tải lại danh sách/lịch sử.
+async function selectPracticeLevel(level) {
+  if (!setExamViewLevel(level)) return;
+  renderPracticeLevelSwitch();
+  renderPracticeLevelBanner();
+  await reloadPracticeForLevel();
+}
+
+// Tải lại màn Luyện đề sau khi đổi cấp độ xem (dùng ở Bước 9): xóa dữ liệu
+// đã tải rồi tải + render lại theo tab đang mở. examSkillMap giữ nguyên
+// (khóa theo exam id, không phụ thuộc cấp độ).
+async function reloadPracticeForLevel() {
+  // Bỏ qua kết quả cũ nếu học viên bấm đổi cấp liên tiếp.
+  const seq = (state.examState._levelReloadSeq = (state.examState._levelReloadSeq || 0) + 1);
+  state.examState.examList = [];
+  state.examState.historyState.rows = [];
+  state.examState.historyState.expandedExamId = null;
+
+  renderPracticeTestLoading();
+  if (state.examState.activeTab === 'history') {
+    await loadExamHistory();
+    if (seq !== state.examState._levelReloadSeq) return;
+    renderExamHistoryList();
+  } else {
+    await loadExamListWithAttempts();
+    if (seq !== state.examState._levelReloadSeq) return;
+    renderPracticeTestList();
+  }
 }
 
 // ------------------------------------------------------------
@@ -160,12 +272,17 @@ async function loadExamListWithAttempts() {
     // định dạng 'YYYY-MM-DD' với cột date của Postgres.
     const todayStr = _srToday();
 
-    const { data: exams, error: examsError } = await supabaseClient
+    // Lọc theo cấp độ đang xem ngay ở server (exams.jlpt_level; spec ghi 'level'
+    // nhưng cột thật là jlpt_level). attempts bên dưới chỉ lấy theo examIds đã lọc.
+    let examsQuery = supabaseClient
       .from('exams')
-      .select('id, title, exam_type, pass_threshold_pct, retry_disabled, available_from')
+      .select('id, title, exam_type, pass_threshold_pct, retry_disabled, available_from, jlpt_level')
       .eq('is_published', true)
       .or(`available_from.is.null,available_from.lte.${todayStr}`)
       .order('created_at', { ascending: false });
+    examsQuery = applyLevelFilter(examsQuery, 'jlpt_level', getExamViewLevel());
+
+    const { data: exams, error: examsError } = await examsQuery;
 
     if (examsError) {
       console.error('Lỗi tải danh sách đề:', examsError);
@@ -230,7 +347,8 @@ async function loadExamListWithAttempts() {
 // dựa vào latestAttempt (đã join sẵn ở loadExamListWithAttempts()).
 // Trả về:
 //   { visible: false }                                -> ẩn khỏi tab "Hiện tại"
-//   { visible: true, key: 'new'|'in_progress'|'due_retry' }
+//   { visible: true, key: 'new'|'in_progress'|'due_retry'|'free' }
+// key 'free' chỉ khi đang xem cấp thấp hơn cấp hiện tại (isFreePracticeExamView()).
 // key 'due_retry' KHÁC với status thô 'needs_retry' trong DB: nó đã tính
 // thêm điều kiện next_retry_date <= hôm nay, áp dụng cho cả 3 status đã
 // nộp (submitted/passed/needs_retry) — không chỉ riêng needs_retry.
@@ -240,6 +358,10 @@ function getPracticeCardStatus(exam) {
 
   if (!attempt) return { visible: true, key: 'new' };
   if (attempt.status === 'in_progress') return { visible: true, key: 'in_progress' };
+
+  // Đang xem đề của cấp THẤP hơn cấp hiện tại -> luyện tự do: không có
+  // 'due_retry'; đề đã nộp luôn hiện với key 'free' ("Luyện tập lại").
+  if (isFreePracticeExamView()) return { visible: true, key: 'free' };
 
   // submitted / passed / needs_retry -> chỉ hiện ở tab "Hiện tại" nếu đã
   // đến hạn làm lại. Không có next_retry_date (null) hoặc còn ở tương lai
@@ -283,7 +405,9 @@ function renderPracticeTestList() {
     .filter(exam => matchesSkillFilter(exam.exam_type, exam.skillCode, skillFilter))
     .map(exam => ({ exam, cardStatus: getPracticeCardStatus(exam) }))
     .filter(({ cardStatus }) => cardStatus.visible)
-    .filter(({ cardStatus }) => statusFilter === 'all' || cardStatus.key === statusFilter);
+    // 'free' (Luyện tập lại) được lọc cùng nhóm với 'new' ("Chưa làm").
+    .filter(({ cardStatus }) => statusFilter === 'all' || cardStatus.key === statusFilter
+      || (cardStatus.key === 'free' && statusFilter === 'new'));
 
   if (!list || list.length === 0) {
     zone.innerHTML = `
@@ -302,7 +426,9 @@ function renderPracticeTestList() {
 // ------------------------------------------------------------
 // Bước 5 — Tab "History": TOÀN BỘ exam_attempts đã nộp của user hiện tại
 // (không chỉ attempt mới nhất mỗi đề như tab "Hiện tại"), lọc theo
-// khoảng ngày submitted_at nếu có chọn filter.
+// khoảng ngày submitted_at nếu có chọn filter. Chỉ gồm đề thuộc cấp độ ĐANG XEM
+// (getExamViewLevel(), lọc server qua exams!inner.jlpt_level); xem lại một attempt
+// cụ thể (theo id) thì không lọc cấp.
 // ------------------------------------------------------------
 async function loadExamHistory() {
   const hState = state.examState.historyState;
@@ -317,10 +443,12 @@ async function loadExamHistory() {
   try {
     let query = supabaseClient
       .from('exam_attempts')
-      .select('id, exam_id, attempt_number, status, total_score, total_possible, submitted_at, exams ( title, exam_type )')
+      .select('id, exam_id, attempt_number, status, total_score, total_possible, submitted_at, exams!inner ( title, exam_type, jlpt_level )')
       .eq('user_id', state.currentUser.id)
       .in('status', ['submitted', 'passed', 'needs_retry'])
       .order('submitted_at', { ascending: false });
+    // Lịch sử chỉ gồm đề thuộc cấp độ đang xem (inner join + lọc exams.jlpt_level).
+    query = applyLevelFilter(query, 'exams.jlpt_level', getExamViewLevel());
 
     // Input type="date" trả về 'YYYY-MM-DD' -> ghép giờ đầu/cuối ngày để
     // lọc trọn vẹn cả ngày đã chọn trên cột submitted_at (timestamptz).
@@ -606,6 +734,24 @@ function renderExamCard(exam, cardStatus) {
     actionsHtml = `
       <button class="btn btn-primary" onclick="continueExamAttempt('${attempt.id}')">
         Tiếp tục làm bài
+      </button>
+    `;
+  } else if (status.key === 'free') {
+    // Cấp thấp hơn cấp hiện tại: luyện tập tự do, bắt đầu như đề mới
+    // (startExamAttempt tự tăng attempt_number).
+    const scoreText = (attempt && attempt.total_score != null && attempt.total_possible != null)
+      ? `${attempt.total_score}/${attempt.total_possible}`
+      : '—';
+    statusHtml = `
+      <span class="exam-status-badge exam-status-new">Luyện tập lại</span>
+      <span class="exam-score-text">${scoreText} điểm (lần gần nhất)</span>
+    `;
+    actionsHtml = `
+      <button class="btn btn-outline" onclick="viewExamAttemptResult('${attempt.id}')">
+        Xem lại
+      </button>
+      <button class="btn btn-primary" onclick="startExamAttempt('${exam.id}')">
+        Bắt đầu
       </button>
     `;
   } else if (status.key === 'due_retry') {
@@ -2128,6 +2274,16 @@ async function submitExamAttempt(opts) {
       }
     });
 
+    // Thông tin đề (từ examList, đã có jlpt_level nhờ loadExamListWithAttempts).
+    // Đề thuộc cấp THẤP hơn cấp hiện tại của học viên = luyện tập tự do: vẫn chấm
+    // điểm, lưu attempt/attempt_answers để xem lại, nhưng KHÔNG ghi
+    // question_mistake_tracker và KHÔNG đặt ngày làm lại (next_retry_date = null),
+    // để không tạo nhắc/hạn cho nội dung ngoài cấp đang học. Không tìm thấy
+    // examInfo -> coi như KHÔNG phải luyện tập (hành vi cũ).
+    // (Cột trong DB là jlpt_level; spec ghi 'level'.)
+    const examInfo = (state.examState.examList || []).find(e => e.id === attempt.exam_id) || null;
+    const isFreePracticeSubmit = !!(examInfo && isBelowCurrentLevel(examInfo.jlpt_level));
+
     // Tier 7: cập nhật question_mistake_tracker cho từng câu sai trong attempt này.
     // Dùng lại gradedByBankId đã chấm ở bước 2, không chấm lại/không đổi logic điểm.
     // upsert theo (user_id, question_id) — đúng UNIQUE constraint của bảng:
@@ -2138,7 +2294,7 @@ async function submitExamAttempt(opts) {
     // thường chỉ vài chục, cùng quy mô với vòng lặp update is_correct ở bước 2.
     const wrongBankIds = Object.keys(gradedByBankId).filter(bankId => gradedByBankId[bankId] === false);
 
-    if (wrongBankIds.length > 0 && state.currentUser) {
+    if (!isFreePracticeSubmit && wrongBankIds.length > 0 && state.currentUser) {
       const today = new Date().toISOString().slice(0, 10); // yyyy-mm-dd, khớp kiểu cột `date`
 
       const { data: existingTrackers, error: trackerFetchError } = await supabaseClient
@@ -2173,7 +2329,6 @@ async function submitExamAttempt(opts) {
     }
 
     // 4. Xác định status ('passed'/'needs_retry') theo pass_threshold_pct của đề.
-    const examInfo = (state.examState.examList || []).find(e => e.id === attempt.exam_id) || null;
     const passThresholdPct = examInfo ? examInfo.pass_threshold_pct : null;
     const scorePct = totalPossible > 0 ? Math.round((totalScore / totalPossible) * 100) : 0;
 
@@ -2194,8 +2349,9 @@ async function submitExamAttempt(opts) {
     // NGOẠI LỆ: nếu đề được đánh dấu retry_disabled=true (Tier 2, cột mới
     // trong bảng exams) -> bỏ qua hoàn toàn, không gọi computeRetryAfterDays,
     // next_retry_date luôn null bất kể exam_retry_rules nào khớp.
+    // Luyện tập tự do (đề cấp thấp hơn): bỏ qua, next_retry_date = null.
     let nextRetryDate = null;
-    if (!examInfo || examInfo.retry_disabled !== true) {
+    if (!isFreePracticeSubmit && (!examInfo || examInfo.retry_disabled !== true)) {
       const retryAfterDays = await computeRetryAfterDays({
         totalScore,
         totalPossible,
@@ -2567,12 +2723,74 @@ function buildQuestionsReview(flatQuestions, answersByBankId) {
   });
 }
 
+// [TẮT - Part B ẩn/hiện đáp án màn Kết quả học viên] Đã comment out; khôi phục = bỏ "// " ở đầu dòng.
+// ------------------------------------------------------------
+// Trạng thái ẩn/hiện đáp án ở màn Kết quả (state.examState.resultView).
+// Các hàm dưới đây CHỈ cập nhật state, không render — phần giao diện nối ở bước sau.
+// ------------------------------------------------------------
+//
+// Reset về "ẩn hết, lọc Tất cả" — gọi ở đầu renderExamResultScreen() nên mỗi lần
+// mở/render màn kết quả (kể cả "Xem lại") đều bắt đầu từ trạng thái ẩn.
+// function initResultRevealState(questionsReview) {
+//   state.examState.resultView = {
+//     questionsReview: questionsReview || [],
+//     revealed: {},
+//     filter: 'all'
+//   };
+// }
+//
+// function isQuestionRevealed(examQuestionId) {
+//   return !!state.examState.resultView.revealed[examQuestionId];
+// }
+//
+// true khi có ít nhất 1 câu và MỌI câu đều đang hiện.
+// function areAllQuestionsRevealed() {
+//   const { questionsReview } = state.examState.resultView;
+//   return questionsReview.length > 0 && questionsReview.every(q => isQuestionRevealed(q.examQuestionId));
+// }
+//
+// flag=true: hiện mọi câu; flag=false: ẩn mọi câu và đặt bộ lọc về 'all'.
+// function setAllRevealed(flag) {
+//   const view = state.examState.resultView;
+//   view.revealed = {};
+//   if (flag) {
+//     view.questionsReview.forEach(q => { view.revealed[q.examQuestionId] = true; });
+//   } else {
+//     view.filter = 'all';
+//   }
+// }
+//
+// Đảo ẩn/hiện 1 câu. Không đụng filter (nếu đang 'wrong' mà có câu bị ẩn thì
+// phần giao diện sẽ xử lý ở bước sau).
+// function toggleQuestionReveal(examQuestionId) {
+//   const view = state.examState.resultView;
+//   if (view.revealed[examQuestionId]) {
+//     delete view.revealed[examQuestionId];
+//   } else {
+//     view.revealed[examQuestionId] = true;
+//   }
+// }
+//
+// function setResultFilter(filter) {
+//   state.examState.resultView.filter = (filter === 'wrong') ? 'wrong' : 'all';
+// }
+//
+// id các câu đang được liệt kê theo bộ lọc: 'all' -> mọi câu; 'wrong' -> chỉ câu
+// !is_correct (không xét revealed, vì lọc "Câu sai" chỉ có nghĩa khi mọi câu đang hiện).
+// function getVisibleQuestionIds() {
+//   const { questionsReview, filter } = state.examState.resultView;
+//   return questionsReview
+//     .filter(q => filter !== 'wrong' || !q.is_correct)
+//     .map(q => q.examQuestionId);
+// }
+//
 // ------------------------------------------------------------
 // Render lưới tổng quan tất cả câu hỏi, tô xanh (đúng) / đỏ (sai hoặc chưa
 // trả lời) — click nhảy xuống đúng câu đó trong danh sách chi tiết bên dưới.
 // ------------------------------------------------------------
+// [TẮT Part B] Bản gốc của lưới số câu — đang dùng (tô xanh/đỏ theo đúng/sai).
 function renderResultQuestionsGrid(questionsReview) {
-  const cellsHtml = questionsReview.map(q => {
+  const cells = questionsReview.map(q => {
     const cls = q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong';
     return `
       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToReviewQuestion('${q.examQuestionId}')">
@@ -2580,10 +2798,35 @@ function renderResultQuestionsGrid(questionsReview) {
       </button>
     `;
   }).join('');
-
-  return `<div class="exam-review-navnum-grid">${cellsHtml}</div>`;
+  return `<div class="exam-review-navnum-grid">${cells}</div>`;
 }
 
+// Câu đang ẨN -> ô trung tính (không lộ đúng/sai); câu đang HIỆN -> xanh/đỏ như cũ.
+// Ô không có title/aria nói đúng/sai.
+// function buildResultGridCells(questionsReview) {
+//   return questionsReview.map(q => {
+//     const cls = !isQuestionRevealed(q.examQuestionId)
+//       ? 'exam-review-navnum-neutral'
+//       : (q.is_correct ? 'exam-review-navnum-correct' : 'exam-review-navnum-wrong');
+//     return `
+//       <button type="button" class="exam-review-navnum ${cls}" onclick="scrollToReviewQuestion('${q.examQuestionId}')">
+//         ${q.globalNumber}
+//       </button>
+//     `;
+//   }).join('');
+// }
+//
+// function renderResultQuestionsGrid(questionsReview) {
+//   return `<div class="exam-review-navnum-grid">${buildResultGridCells(questionsReview)}</div>`;
+// }
+//
+// Vẽ lại riêng lưới số câu ở sidebar theo state hiện tại (không render lại cả màn).
+// function refreshResultGrid() {
+//   const grid = document.querySelector('#exam-result-zone .exam-review-navnum-grid');
+//   if (!grid) return;
+//   grid.innerHTML = buildResultGridCells(state.examState.resultView.questionsReview);
+// }
+//
 function scrollToReviewQuestion(examQuestionId) {
   const el = document.getElementById(`review-q-${examQuestionId}`);
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2593,13 +2836,10 @@ function scrollToReviewQuestion(examQuestionId) {
 // Render chi tiết từng câu: câu hỏi, đáp án đã chọn, đáp án đúng (nếu sai),
 // và feedback/explanation nếu có trong question_bank.
 // ------------------------------------------------------------
+// [TẮT Part B] Bản gốc (trước Part B) của renderResultQuestionDetail — đang dùng. Bản Part B ở ngay dưới (đã comment).
 function renderResultQuestionDetail(q) {
   let answerHtml = '';
 
-  // Nút nghe lại audio câu hỏi ở màn Đáp án — CHỈ ở màn này mới có icon
-  // play/pause đổi theo trạng thái đang phát (màn làm bài không cần, giữ
-  // nguyên icon play tĩnh như cũ). Tái dùng state.currentAudio/
-  // stopCurrentAudio() có sẵn, không tạo audio element riêng.
   const audioBtnHtml = q.audio_url ? `
     <div class="exam-audio-controls">
       <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${q.examQuestionId}', '${q.audio_url}')">
@@ -2684,23 +2924,308 @@ function renderResultQuestionDetail(q) {
   `;
 }
 
-function renderResultQuestionsReview(questionsReview) {
-  if (!questionsReview || questionsReview.length === 0) return '';
+// function renderResultQuestionDetail(q) {
+//   let answerHtml = '';
+//
+//   // Nút nghe lại audio câu hỏi ở màn Đáp án — CHỈ ở màn này mới có icon
+//   // play/pause đổi theo trạng thái đang phát (màn làm bài không cần, giữ
+//   // nguyên icon play tĩnh như cũ). Tái dùng state.currentAudio/
+//   // stopCurrentAudio() có sẵn, không tạo audio element riêng.
+//   const audioBtnHtml = q.audio_url ? `
+//     <div class="exam-audio-controls">
+//       <button type="button" class="btn btn-outline exam-audio-btn" onclick="toggleReviewQuestionAudio('${q.examQuestionId}', '${q.audio_url}')">
+//         <i class="ti ti-player-play" id="review-audio-icon-${q.examQuestionId}"></i> Nghe lại audio
+//       </button>
+//       <input type="range" class="exam-audio-progress" id="review-audio-progress-${q.examQuestionId}"
+//         min="0" max="100" step="0.1" value="0"
+//         oninput="seekReviewAudio('${q.examQuestionId}', this.value)" />
+//       <div class="exam-audio-speed-group" id="review-audio-speed-${q.examQuestionId}">
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.5, this)">0.5x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 0.75, this)">0.75x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1, this)">1x</button>
+//         <button type="button" class="exam-audio-speed-btn" onclick="setReviewAudioSpeed('${q.examQuestionId}', 1.5, this)">1.5x</button>
+//       </div>
+//     </div>
+//   ` : '';
+//
+//   const normalizedType = (q.question_type || '').trim().toLowerCase();
+//
+//   // Câu ẨN: không lộ đúng/sai (không badge, không màu xanh/đỏ, không đáp án đúng,
+//   // không feedback) — thẻ câu đúng và câu sai cho ra HTML giống hệt nhau.
+//   // Câu HIỆN: giữ nguyên toàn bộ HTML cũ, chỉ thêm nút "Ẩn đáp án".
+//   const revealed = isQuestionRevealed(q.examQuestionId);
+//   const hasAnswer = q.selected_answer != null && q.selected_answer !== '';
+//
+//   if (!revealed) {
+//     if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+//       const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+//       const pickedIdx = hasAnswer ? q.choices.indexOf(q.selected_answer) : -1;
+//       const pickText = !hasAnswer
+//         ? '(Chưa trả lời)'
+//         : (pickedIdx >= 0
+//           ? `${labels[pickedIdx] || (pickedIdx + 1)}. ${q.choices[pickedIdx]}`
+//           : q.selected_answer);
+//
+//       const optionsHtml = q.choices.map((choiceValue, i) => {
+//         const label = labels[i] || (i + 1);
+//         const pickedCls = (i === pickedIdx) ? ' exam-review-choice-picked' : '';
+//         return `
+//           <div class="exam-choice-btn exam-review-choice${pickedCls}">
+//             <span class="exam-choice-label">${label}</span>
+//             <span class="exam-choice-content">${choiceValue}</span>
+//           </div>
+//         `;
+//       }).join('');
+//
+//       answerHtml = `
+//         <div class="exam-review-yourpick">Bạn chọn: ${pickText}</div>
+//         <div class="exam-choices-grid">${optionsHtml}</div>
+//       `;
+//     } else {
+//       // fill_blank và mọi loại khác: chỉ hiện câu trả lời của học viên, trung tính.
+//       answerHtml = `
+//         <div class="exam-review-yourpick">Bạn chọn: ${hasAnswer ? q.selected_answer : '(Chưa trả lời)'}</div>
+//       `;
+//     }
+//   } else if (normalizedType === 'multiple_choice' && Array.isArray(q.choices)) {
+//     const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+//     const optionsHtml = q.choices.map((choiceValue, i) => {
+//       const label = labels[i] || (i + 1);
+//       const isSelected = q.selected_answer === choiceValue;
+//       const isCorrectChoice = q.correct_answer === choiceValue;
+//
+//       let cls = '';
+//       let badge = '';
+//       if (isSelected && isCorrectChoice) {
+//         cls = 'exam-review-choice-correct';
+//         badge = '<span class="exam-review-choice-badge">✓ Bạn đã chọn — Đúng</span>';
+//       } else if (isSelected && !isCorrectChoice) {
+//         cls = 'exam-review-choice-wrong';
+//         badge = '<span class="exam-review-choice-badge">✗ Bạn đã chọn</span>';
+//       } else if (!isSelected && isCorrectChoice) {
+//         cls = 'exam-review-choice-correct-unselected';
+//         badge = '<span class="exam-review-choice-badge">✓ Đáp án đúng</span>';
+//       }
+//
+//       return `
+//         <div class="exam-choice-btn exam-review-choice ${cls}">
+//           <span class="exam-choice-label">${label}</span>
+//           <span class="exam-choice-content">${choiceValue}</span>
+//           ${badge}
+//         </div>
+//       `;
+//     }).join('');
+//
+//     answerHtml = `<div class="exam-choices-grid">${optionsHtml}</div>`;
+//   } else if (revealed && normalizedType === 'fill_blank') {
+//     const yourAnswerText = (q.selected_answer != null && q.selected_answer !== '')
+//       ? q.selected_answer
+//       : '(Chưa trả lời)';
+//
+//     answerHtml = `
+//       <div class="exam-review-fillblank">
+//         <div class="${q.is_correct ? 'exam-review-answer-correct' : 'exam-review-answer-wrong'}">
+//           Bạn đã trả lời: <strong>${yourAnswerText}</strong>
+//         </div>
+//         ${!q.is_correct ? `<div class="exam-review-answer-correct">Đáp án đúng: <strong>${q.correct_answer || ''}</strong></div>` : ''}
+//       </div>
+//     `;
+//   }
+//
+//   const feedbackHtml = (revealed && q.explanation) ? `
+//     <div class="exam-review-feedback">💡 Feedback: ${renderFeedbackMarkdown(q.explanation)}</div>
+//   ` : '';
+//
+//   // Badge Đúng/Sai chỉ khi câu đang HIỆN.
+//   const statusBadgeHtml = revealed ? `
+//         <span class="exam-status-badge ${q.is_correct ? 'exam-status-passed' : 'exam-status-retry'}">
+//           ${q.is_correct ? 'Đúng' : 'Sai'}
+//         </span>` : '';
+//
+//   // Nút Hiện/Ẩn đáp án của riêng câu này (onToggleQuestionReveal ở dưới).
+//   const revealLabel = revealed ? 'Ẩn đáp án' : 'Hiện đáp án';
+//   const revealBtnHtml = `
+//         <button type="button" class="exam-review-reveal-btn" onclick="onToggleQuestionReveal('${q.examQuestionId}')"
+//           aria-label="${revealLabel}" title="${revealLabel}">
+//           <i class="ti ${revealed ? 'ti-eye-off' : 'ti-eye'}"></i> ${revealLabel}
+//         </button>`;
+//
+//   return `
+//     <div class="exam-question-block exam-review-question-block" id="review-q-${q.examQuestionId}">
+//       <div class="exam-question-number">
+//         Câu ${q.globalNumber} <span class="exam-review-section-tag">${q.sectionTitle || ''}</span>${statusBadgeHtml}${revealBtnHtml}
+//       </div>
+//       <div class="exam-question-content">${q.question_text || ''}</div>
+//       ${audioBtnHtml}
+//       ${answerHtml}
+//       ${feedbackHtml}
+//     </div>
+//   `;
+// }
 
+// [TẮT - Part B ẩn/hiện đáp án màn Kết quả học viên] Đã comment out; khôi phục = bỏ "// " ở đầu dòng.
+// Khôi phục UI audio (icon play/pause, thanh tiến độ, nút tốc độ) cho audio đang gắn
+// `id` sau khi DOM của nó bị thay. Audio vẫn phát tiếp (không bị dừng khi render lại);
+// nếu phần tử không còn trong DOM (vd đang lọc bỏ câu đó) thì bỏ qua, không lỗi.
+// function restoreReviewAudioUI(id) {
+//   if (!id || !state.currentAudio || state.examState.playingReviewAudioId !== id) return;
+//   if (!document.getElementById(`review-audio-icon-${id}`)) return;
+//
+//   setReviewAudioIcon(id, !state.currentAudio.paused);
+//   updateReviewAudioProgress(id);
+//
+//   const rate = state.currentAudio.playbackRate;
+//   const speedGroup = document.getElementById(`review-audio-speed-${id}`);
+//   if (speedGroup && rate && rate !== 1) {
+//     speedGroup.querySelectorAll('.exam-audio-speed-btn').forEach(b => {
+//       b.classList.toggle('active', b.textContent.trim() === `${rate}x`);
+//     });
+//   }
+// }
+//
+// Đảo ẩn/hiện 1 câu — CẬP NHẬT CỤC BỘ: chỉ thay khối #review-q-<id>, không render lại cả
+// danh sách nên audio của câu/passage khác không bị ảnh hưởng. Không gọi Supabase.
+// function onToggleQuestionReveal(examQuestionId) {
+//   const view = state.examState.resultView;
+//   const q = view.questionsReview.find(x => x.examQuestionId === examQuestionId);
+//   if (!q) return;
+//
+//   toggleQuestionReveal(examQuestionId);
+//
+//   // Đang lọc "Câu sai" (mọi câu đều hiện) mà câu này vừa về ẩn -> bỏ lọc, vẽ lại cả danh sách.
+//   if (view.filter === 'wrong' && !isQuestionRevealed(examQuestionId)) {
+//     setResultFilter('all');
+//     rerenderResultList();
+//   } else {
+//     const el = document.getElementById(`review-q-${examQuestionId}`);
+//     if (el) {
+//       el.outerHTML = renderResultQuestionDetail(q);
+//       restoreReviewAudioUI(examQuestionId);
+//     }
+//     refreshResultGrid();
+//   }
+//
+//   // Đồng bộ radio tổng + bộ lọc (viết ở Bước 6) — chỉ gọi khi đã có.
+//   if (typeof syncRevealControls === 'function') syncRevealControls();
+// }
+//
+// Vẽ lại TOÀN BỘ danh sách câu theo getVisibleQuestionIds() (dùng khi đổi radio tổng/bộ lọc).
+// Giữ vị trí cuộn; audio đang phát vẫn phát tiếp và UI của nó được khôi phục nếu còn trong DOM.
+// function rerenderResultList() {
+//   const container = document.getElementById('exam-review-questions-list');
+//   if (!container) return;
+//
+//   const scrollY = window.scrollY;
+//   const view = state.examState.resultView;
+//   const visibleIds = new Set(getVisibleQuestionIds());
+//   const visible = view.questionsReview.filter(q => visibleIds.has(q.examQuestionId));
+//
+//   container.innerHTML = visible.length > 0
+//     ? renderResultQuestionsListInner(visible)
+//     : `<div class="empty-state">${view.filter === 'wrong' ? 'Không có câu sai.' : 'Không có câu nào khớp bộ lọc.'}</div>`;
+//
+//   restoreReviewAudioUI(state.examState.playingReviewAudioId);
+//   refreshResultGrid();
+//   window.scrollTo(0, scrollY);
+// }
+//
+// ------------------------------------------------------------
+// Thanh điều khiển màn Kết quả: "Đáp án: Ẩn | Hiện" (cả bài) + bộ lọc "Tất cả | Câu sai".
+// Đặt trong .exam-result-main, ngay trên tiêu đề "Chi tiết bài làm". Bộ lọc chỉ mở khi
+// mọi câu đang hiện. Trạng thái các nút do syncRevealControls() cập nhật từ state.
+// (Không dùng class .practice-tab-btn vì exam.js toggle class đó ở chỗ khác.)
+// ------------------------------------------------------------
+// function renderResultControls(questionsReview) {
+//   if (!questionsReview || questionsReview.length === 0) return '';
+//
+//   return `
+//     <div class="exam-result-controls" id="exam-result-controls">
+//       <div class="exam-result-controls-group">
+//         <span class="exam-result-controls-label" id="exam-reveal-all-label">Đáp án:</span>
+//         <div class="exam-result-seg" role="radiogroup" aria-labelledby="exam-reveal-all-label">
+//           <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-reveal-all-hide" aria-checked="true"
+//             onclick="onRevealAllChange(false)">Ẩn</button>
+//           <button type="button" role="radio" class="exam-result-seg-btn" id="exam-reveal-all-show" aria-checked="false"
+//             onclick="onRevealAllChange(true)">Hiện</button>
+//         </div>
+//       </div>
+//       <div class="exam-result-controls-group">
+//         <span class="exam-result-controls-label" id="exam-result-filter-label">Lọc:</span>
+//         <div class="exam-result-seg is-locked" id="exam-result-filter" role="radiogroup" aria-labelledby="exam-result-filter-label">
+//           <button type="button" role="radio" class="exam-result-seg-btn active" id="exam-filter-all" aria-checked="true"
+//             onclick="onResultFilterChange('all')">Tất cả</button>
+//           <button type="button" role="radio" class="exam-result-seg-btn" id="exam-filter-wrong" aria-checked="false"
+//             onclick="onResultFilterChange('wrong')">Câu sai</button>
+//         </div>
+//       </div>
+//       <div class="exam-result-filter-note" id="exam-result-filter-note">Bộ lọc câu sai mở khi đáp án đang hiện</div>
+//     </div>
+//   `;
+// }
+//
+// Cập nhật radio/bộ lọc/disabled/chú thích từ state. Gọi sau mọi thay đổi.
+// function syncRevealControls() {
+//   const box = document.getElementById('exam-result-controls');
+//   if (!box) return;
+//
+//   const view = state.examState.resultView;
+//   const allRevealed = areAllQuestionsRevealed();
+//
+//   // Đang lọc "Câu sai" mà không còn mọi câu hiện (ẩn tổng hoặc ẩn 1 câu) -> về "Tất cả".
+//   if (view.filter === 'wrong' && !allRevealed) {
+//     setResultFilter('all');
+//     rerenderResultList();
+//   }
+//
+//   const hasWrong = view.questionsReview.some(q => !q.is_correct);
+//   const setSeg = (id, checked, disabled, title) => {
+//     const el = document.getElementById(id);
+//     if (!el) return;
+//     el.classList.toggle('active', checked);
+//     el.setAttribute('aria-checked', checked ? 'true' : 'false');
+//     el.disabled = !!disabled;
+//     if (title) el.title = title; else el.removeAttribute('title');
+//   };
+//
+//   setSeg('exam-reveal-all-hide', !allRevealed, false);
+//   setSeg('exam-reveal-all-show', allRevealed, false);
+//
+//   const filterLocked = !allRevealed;
+//   setSeg('exam-filter-all', view.filter === 'all', filterLocked);
+//   setSeg('exam-filter-wrong', view.filter === 'wrong', filterLocked || !hasWrong,
+//     (allRevealed && !hasWrong) ? 'Không có câu sai' : '');
+//
+//   const filterGroup = document.getElementById('exam-result-filter');
+//   if (filterGroup) filterGroup.classList.toggle('is-locked', filterLocked);
+//   const note = document.getElementById('exam-result-filter-note');
+//   if (note) note.style.display = filterLocked ? 'block' : 'none';
+// }
+//
+// Chọn "Ẩn"/"Hiện" cho cả bài: đổi state, vẽ lại danh sách + lưới, đồng bộ điều khiển.
+// function onRevealAllChange(flag) {
+//   setAllRevealed(flag); // flag=false cũng đặt filter về 'all'
+//   rerenderResultList();
+//   syncRevealControls();
+// }
+//
+// Chọn bộ lọc "Tất cả" / "Câu sai" (chỉ có tác dụng khi mọi câu đang hiện).
+// function onResultFilterChange(filter) {
+//   if (!areAllQuestionsRevealed()) return;
+//   setResultFilter(filter);
+//   rerenderResultList();
+//   syncRevealControls();
+// }
+//
+// Nội dung bên trong #exam-review-questions-list: gộp instruction/passage liền kề như cũ.
+function renderResultQuestionsListInner(questionsReview) {
   // Gộp theo subsectionId liền kề — chỉ render 1 khối "Dạng bài" (tiêu đề
   // section + instruction_text, vd 問題1：...) ngay trước nhóm câu đầu tiên
-  // của subsection đó. Render TRƯỚC passage box, đúng thứ tự như màn làm
-  // bài (renderExamTaking: instruction box rồi mới tới passage box).
-  //
-  // Gộp theo passage_id liền kề — chỉ render 1 passage box (kèm 1 nút audio
-  // chung) ngay trước nhóm câu đầu tiên thuộc passage đó, giống đúng quy
-  // tắc "chỉ 1 nút audio chung, không lặp" đã áp dụng ở màn làm bài.
-  // Cả 2 đều dùng "liền kề" (so với id ngay trước) chứ không group toàn cục,
-  // vì flatQuestions vốn đã được xếp theo đúng thứ tự sections/subsections/
-  // questions, nên các câu cùng subsection/passage luôn nằm cạnh nhau.
+  // của subsection đó, TRƯỚC passage box (đúng thứ tự màn làm bài). Gộp theo
+  // passage_id liền kề — 1 passage box (kèm 1 nút audio chung) trước nhóm câu đầu
+  // tiên của passage đó. Dùng "liền kề" vì flatQuestions đã xếp theo thứ tự đề.
   let lastSubsectionId = null;
   let lastPassageId = null;
-  const detailsHtml = questionsReview.map(q => {
+  return questionsReview.map(q => {
     let block = '';
     if (q.subsectionId && q.subsectionId !== lastSubsectionId) {
       block += renderResultInstructionBox(q);
@@ -2715,11 +3240,15 @@ function renderResultQuestionsReview(questionsReview) {
     block += renderResultQuestionDetail(q);
     return block;
   }).join('');
+}
+
+function renderResultQuestionsReview(questionsReview) {
+  if (!questionsReview || questionsReview.length === 0) return '';
 
   return `
     <div class="exam-review-section-title">Chi tiết bài làm</div>
-    <div class="exam-review-questions-list">
-      ${detailsHtml}
+    <div class="exam-review-questions-list" id="exam-review-questions-list">
+      ${renderResultQuestionsListInner(questionsReview)}
     </div>
   `;
 }
@@ -2824,6 +3353,9 @@ function renderResultPassageBox(passageId, sectionId) {
 // 1 khối hiển thị, chỉ khác nhãn trạng thái (statusLabelMap y hệt renderExamCard).
 // ------------------------------------------------------------
 function renderExamResultScreen(attempt, questionsReview) {
+  // [TẮT Part B] // Mỗi lần render màn kết quả (nộp xong hoặc "Xem lại") đều reset: ẩn hết đáp án.
+  // initResultRevealState(questionsReview);
+
   switchMainSection('exam-result');
 
   const zone = document.getElementById('exam-result-zone');
@@ -2962,6 +3494,7 @@ function renderExamResultScreen(attempt, questionsReview) {
   }
 
   const mainHtml = renderResultQuestionsReview(questionsReview);
+  // [TẮT Part B] const mainHtml = renderResultControls(questionsReview) + renderResultQuestionsReview(questionsReview);
 
   const html = `
     <div class="review-page-header">
@@ -2976,6 +3509,7 @@ function renderExamResultScreen(attempt, questionsReview) {
   `;
 
   zone.innerHTML = html;
+  // syncRevealControls();
 }
 
 

@@ -1038,8 +1038,31 @@ body {
    dùng để xếp dọc) vì grid đã có "gap" lo khoảng cách. */
 .exam-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  /* 3 cột đều nhau, co giãn theo bề ngang khung; 2 cột < 1100px, 1 cột < 700px.
+     minmax(0, 1fr) để tiêu đề dài không làm cột phình ra. */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  width: 100%;
+}
+
+@media (max-width: 1100px) {
+  .exam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .exam-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Tab Review > "Đề cần làm lại": nới khung (mặc định 700px) để lưới 3 cột có chỗ.
+   Class review-wide do setActiveReviewTab() trong app.js bật/tắt. */
+.review-page-wrap.review-wide {
+  max-width: 1300px;
+}
+
+/* Căn giữa 2 tab "Ôn tập từ vựng" / "Đề cần làm lại" để không nhảy vị trí khi
+   khung đổi bề rộng giữa 2 tab (700px <-> review-wide 1300px). */
+.review-tabs-bar {
+  justify-content: center;
 }
 
 .exam-grid .exam-card {
@@ -1732,6 +1755,14 @@ body {
 
 .exam-review-navnum-correct { background: var(--sage); }
 .exam-review-navnum-wrong { background: var(--vermillion); }
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] ô lưới trung tính
+[ Câu đang ẨN đáp án: ô trung tính, không lộ đúng/sai. ]
+.exam-review-navnum-neutral {
+  background: var(--paper-warm);
+  border: 1px solid var(--border-md);
+  color: var(--ink-soft);
+}
+*/
 
 .exam-review-questions-list {
   display: flex;
@@ -1787,6 +1818,58 @@ body {
 
 .exam-review-answer-correct { color: var(--sage); }
 .exam-review-answer-wrong { color: var(--vermillion); }
+
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] giao diện câu ẩn + nút reveal
+[ Màn Kết quả — câu đang ẨN đáp án: giao diện TRUNG TÍNH (không xanh/đỏ) để không lộ đúng/sai. ]
+.exam-review-yourpick {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.exam-review-choice-picked {
+  border-color: var(--ink-soft);
+  background: var(--paper-warm);
+}
+
+[ Lựa chọn ở màn Kết quả không tương tác — bỏ viền xanh khi rê chuột của .exam-choice-btn:hover. ]
+.exam-review-choice:hover { border-color: var(--border-md); }
+.exam-review-choice.exam-review-choice-picked:hover { border-color: var(--ink-soft); }
+.exam-review-choice-correct:hover,
+.exam-review-choice-correct-unselected:hover { border-color: var(--sage); }
+.exam-review-choice-wrong:hover { border-color: var(--vermillion); }
+
+.exam-review-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-md);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-review-reveal-btn:hover { background: var(--paper-warm); color: var(--ink); }
+
+@media (max-width: 640px) {
+  .exam-review-reveal-btn { min-height: 36px; padding: 6px 14px; }
+}
+*/
 
 .exam-review-feedback {
   margin-top: 12px;
@@ -1986,3 +2069,130 @@ body {
   z-index: 1;
 }
 .img-lightbox-close:hover { background: var(--vermillion); color: #fff; }
+
+/* ============================================================
+   EXAM MODULE — Bộ chuyển cấp độ xem đề + banner luyện tập
+   ============================================================ */
+.practice-level-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+}
+
+.practice-level-label {
+  font-size: 13px;
+  color: var(--ink-mute);
+  margin-right: 4px;
+}
+
+.practice-level-btn {
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--border-md);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.practice-level-btn:hover:not(.active) { background: var(--paper-warm); }
+
+.practice-level-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+
+.practice-level-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--sky-light);
+  color: var(--sky);
+  border-left: 3px solid var(--sky);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+@media (max-width: 640px) {
+  .practice-level-banner { flex-direction: column; align-items: flex-start; }
+}
+
+/* [TẮT - Part B ẩn/hiện đáp án màn Kết quả] thanh điều khiển
+[ ============================================================
+   MÀN KẾT QUẢ — thanh điều khiển ẩn/hiện đáp án + bộ lọc "Câu sai"
+   ============================================================ ]
+.exam-result-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-bottom: 8px;
+}
+
+.exam-result-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exam-result-controls-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.exam-result-seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--paper-warm);
+  border-radius: 20px;
+}
+
+.exam-result-seg-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.exam-result-seg-btn:hover:not(:disabled):not(.active) { background: rgba(255, 255, 255, 0.7); }
+
+.exam-result-seg-btn.active {
+  background: var(--ink);
+  color: #fff;
+}
+
+[ Bộ lọc bị khóa (đáp án đang ẩn) hoặc nút không dùng được (không có câu sai) ]
+.exam-result-seg.is-locked { opacity: 0.5; }
+.exam-result-seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.exam-result-filter-note {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--ink-mute);
+}
+
+@media (max-width: 640px) {
+  .exam-result-controls { gap: 8px 14px; }
+  .exam-result-controls-group { flex-wrap: wrap; }
+  .exam-result-seg-btn { min-height: 36px; }
+}
+*/

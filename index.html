@@ -127,25 +127,29 @@
             </button>
           </div>
 
-          <div id="review-vocab-streak-block">
-            <div id="streak-summary" class="streak-badge">—</div>
+          <!-- Streak đang ẩn với học viên (P4). Bật lại: xóa thuộc tính hidden của #streak-feature-wrap.
+               Lý do bọc cha: setActiveReviewTab() (app.js) đặt style.display inline cho #review-vocab-streak-block nên không ẩn trực tiếp được. -->
+          <div id="streak-feature-wrap" hidden>
+            <div id="review-vocab-streak-block">
+              <div id="streak-summary" class="streak-badge">—</div>
 
-            <div class="streak-stats-row">
-              <div class="streak-stat-card">
-                <div class="streak-stat-value" id="streak-current">—</div>
-                <div class="streak-stat-label">Streak hiện tại</div>
+              <div class="streak-stats-row">
+                <div class="streak-stat-card">
+                  <div class="streak-stat-value" id="streak-current">—</div>
+                  <div class="streak-stat-label">Streak hiện tại</div>
+                </div>
+                <div class="streak-stat-card">
+                  <div class="streak-stat-value" id="streak-best">—</div>
+                  <div class="streak-stat-label">Best streak</div>
+                </div>
+                <div class="streak-stat-card">
+                  <div class="streak-stat-value" id="streak-week">—</div>
+                  <div class="streak-stat-label">Tuần này</div>
+                </div>
               </div>
-              <div class="streak-stat-card">
-                <div class="streak-stat-value" id="streak-best">—</div>
-                <div class="streak-stat-label">Best streak</div>
-              </div>
-              <div class="streak-stat-card">
-                <div class="streak-stat-value" id="streak-week">—</div>
-                <div class="streak-stat-label">Tuần này</div>
-              </div>
+
+              <div id="streak-grid" class="streak-grid"></div>
             </div>
-
-            <div id="streak-grid" class="streak-grid"></div>
           </div>
         </div>
         <div id="review-zone"></div>
@@ -198,6 +202,11 @@
           <p>Chọn một đề thi để bắt đầu hoặc tiếp tục làm bài.</p>
         </div>
 
+        <!-- Bộ chuyển cấp độ XEM đề (chỉ hiện khi có >= 2 lựa chọn) — dựng bởi
+             renderPracticeLevelSwitch() trong exam.js. Nằm trong #section-practice nên
+             tự ẩn theo panel khi ở màn làm bài / kết quả. -->
+        <div class="practice-level-switch" id="practice-level-switch" style="display:none;"></div>
+
         <!-- 2 tab "Hiện tại"/"History" — switchPracticeTab() trong exam.js.
              Tab "Hiện tại": lọc theo getPracticeCardStatus() (Bước 4).
              Tab "History": load riêng qua loadExamHistory() (Bước 5). -->
@@ -211,6 +220,9 @@
             History
           </button>
         </div>
+
+        <!-- Banner chế độ luyện tập (khi xem đề cấp thấp hơn cấp hiện tại) — renderPracticeLevelBanner() trong exam.js. -->
+        <div class="practice-level-banner" id="practice-level-banner" style="display:none;"></div>
 
         <!-- Bước 6 — "Dạng bài" dùng chung cả 2 tab, "Trạng thái" chỉ tab
              "Hiện tại" (ẩn/hiện qua switchPracticeTab()/openPracticeTest()
@@ -290,6 +302,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="streak-utils.js"></script>
+<script src="jlpt-levels.js"></script>
 <script src="app.js"></script>
 <script src="exam-retry-rules.js"></script>
 <script src="exam.js"></script>

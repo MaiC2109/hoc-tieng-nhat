@@ -11,8 +11,98 @@ const state = {
   reviewFlashcardState: null, // trạng thái riêng cho phiên Ôn tập (Spaced Repetition)
   mistakeQuizState: null, // trạng thái riêng cho phiên "Câu hỏi hay sai" (question_mistake_tracker)
   currentUser: null, // { id, access_token } của học viên đã đăng nhập, set bởi getCurrentSession()
+  level: { current: 'N3', loaded: false }, // profiles.jlpt_level (xem loadCurrentLevel)
   sessionStartTimes: {} // { [partKey|'review']: ISOString } — thời điểm bắt đầu phiên Flashcard/Quiz/Review
 };
+
+// ============================================================
+//  CẤP ĐỘ JLPT CỦA HỌC VIÊN (P2c)
+//  state.level.current = profiles.jlpt_level của học viên đang đăng nhập
+//  (đọc bởi loadCurrentLevel() trong initApp). Mặc định 'N3' khi chưa đọc
+//  được. Cần jlpt-levels.js nạp TRƯỚC file này (JLPT_LEVELS, isValidJlptLevel,
+//  normalizeJlptLevel, jlptLevelRank). Lọc theo cấp độ chỉ ở UI (không phải RLS).
+// ============================================================
+const LEVEL_FALLBACK = 'N3';
+
+// Cấp độ hiện tại của học viên (luôn hợp lệ).
+function getCurrentLevel() {
+  return isValidJlptLevel(state.level.current) ? normalizeJlptLevel(state.level.current) : LEVEL_FALLBACK;
+}
+
+// Cấp độ đang XEM ở màn Luyện đề: viewLevel nếu hợp lệ và <= cấp hiện tại,
+// ngược lại cấp hiện tại. (state.examState khai báo trong exam.js, nên đọc an toàn.)
+function getExamViewLevel() {
+  const view = state.examState ? state.examState.viewLevel : null;
+  if (isValidJlptLevel(view) && jlptLevelRank(view) <= jlptLevelRank(getCurrentLevel())) {
+    return normalizeJlptLevel(view);
+  }
+  return getCurrentLevel();
+}
+
+// true khi đang xem đề của cấp THẤP hơn cấp hiện tại (luyện tự do, không tính nhắc/tiến độ).
+function isFreePracticeExamView() {
+  return isBelowCurrentLevel(getExamViewLevel());
+}
+
+// true nếu `level` hợp lệ và thấp hơn cấp hiện tại của học viên.
+function isBelowCurrentLevel(level) {
+  return isValidJlptLevel(level) && jlptLevelRank(level) < jlptLevelRank(getCurrentLevel());
+}
+
+// Các cấp học viên được chọn để xem: xếp hạng <= cấp hiện tại, thứ tự cao -> thấp.
+function getSelectableLevels() {
+  const maxRank = jlptLevelRank(getCurrentLevel());
+  return JLPT_LEVELS.filter((lv) => jlptLevelRank(lv) <= maxRank).slice().reverse();
+}
+
+// Đoạn query-string cho REST: "&<column>=eq.<level>" (level không hợp lệ -> cấp hiện tại).
+function levelFilterParam(column = 'level', level = getCurrentLevel()) {
+  const lv = isValidJlptLevel(level) ? normalizeJlptLevel(level) : getCurrentLevel();
+  return `&${column}=eq.${lv}`;
+}
+
+// Áp bộ lọc cấp độ lên 1 query supabase-js: query.eq(column, level).
+function applyLevelFilter(query, column = 'level', level = getCurrentLevel()) {
+  const lv = isValidJlptLevel(level) ? normalizeJlptLevel(level) : getCurrentLevel();
+  return query.eq(column, lv);
+}
+
+// Đặt cấp độ xem ở màn Luyện đề. Chỉ nhận cấp hợp lệ và <= cấp hiện tại.
+// Trả true/false; CHƯA tải lại gì (nơi gọi tự làm).
+function setExamViewLevel(level) {
+  if (!isValidJlptLevel(level)) return false;
+  if (jlptLevelRank(level) > jlptLevelRank(getCurrentLevel())) return false;
+  if (!state.examState) return false;
+  state.examState.viewLevel = normalizeJlptLevel(level);
+  return true;
+}
+
+// Đọc profiles.jlpt_level của học viên hiện tại (RLS "Users can read own profile").
+// Lỗi/rỗng/giá trị lạ -> 'N3' + console.warn (không alert).
+async function loadCurrentLevel() {
+  state.level.current = LEVEL_FALLBACK;
+  if (!state.currentUser) {
+    console.warn('loadCurrentLevel: chưa có session, dùng cấp độ mặc định', LEVEL_FALLBACK);
+    return;
+  }
+  try {
+    const { data, error } = await supabaseClient
+      .from('profiles')
+      .select('jlpt_level')
+      .eq('id', state.currentUser.id)
+      .maybeSingle();
+    if (error) throw error;
+
+    if (data && isValidJlptLevel(data.jlpt_level)) {
+      state.level.current = normalizeJlptLevel(data.jlpt_level);
+    } else {
+      console.warn('loadCurrentLevel: jlpt_level rỗng/không hợp lệ, dùng mặc định', LEVEL_FALLBACK, data);
+    }
+  } catch (err) {
+    console.warn('loadCurrentLevel: lỗi đọc jlpt_level, dùng mặc định', LEVEL_FALLBACK, err);
+  }
+  state.level.loaded = true;
+}
 
 // ============================================================
 //  SPACED REPETITION MODULE (SM-2 rút gọn, lưu localStorage)
@@ -39,6 +129,13 @@ function _srSaveAll(data) {
   localStorage.setItem(SR_STORAGE_KEY, JSON.stringify(data));
 }
 
+// true nếu từ thuộc cấp hiện tại; từ không có trường jlpt_level (dữ liệu cũ) -> coi là hợp lệ.
+// (Cột trong DB là jlpt_level; spec ghi 'level'.)
+function _srWordInCurrentLevel(w) {
+  if (!w || w.jlpt_level === undefined || w.jlpt_level === null) return true;
+  return normalizeJlptLevel(w.jlpt_level) === getCurrentLevel();
+}
+
 // Đánh dấu một danh sách từ (vd: cả 1 Part) là "đã học lần đầu",
 // chỉ áp dụng cho những từ CHƯA có trong sr_vocab — không ghi đè từ đã có lịch sử ôn.
 function srMarkWordsAsLearned(words) {
@@ -46,6 +143,9 @@ function srMarkWordsAsLearned(words) {
   let changed = false;
   const newlyLearned = [];
   words.forEach(w => {
+    // An toàn khi cache lẫn cấp: bỏ qua từ có cấp khác cấp hiện tại (không ghi
+    // sr_vocab, không upsert vocab_srs_progress). Từ không có trường jlpt_level -> không chặn.
+    if (!_srWordInCurrentLevel(w)) return;
     const id = String(w.id);
     if (!data[id]) {
       const due = new Date();
@@ -197,6 +297,7 @@ function srGetDueWords() {
   const today = _srToday();
 
   return window.vocabularyData.filter(w => {
+    if (!_srWordInCurrentLevel(w)) return false; // phòng dữ liệu cache lẫn cấp
     const st = data[String(w.id)];
     if (!st || !st.dueDate) return false; // chưa từng học -> không tính vào "ôn tập"
     return st.dueDate <= today;
@@ -260,6 +361,7 @@ const STUDENT_CONFIG = {
   // Supabase (Production)
   supabaseUrl: "https://zlblylqosqwnhudeivpt.supabase.co",
   supabaseAnonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpsYmx5bHFvc3F3bmh1ZGVpdnB0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI1Mzk0NjUsImV4cCI6MjA5ODExNTQ2NX0.Xa8FblRuypm_eHMGz8GrCpwloKnzjgjTu8z_1ivS8_4",
+  // vocabUrl cũ (không lọc cấp) không còn dùng — initApp dùng buildVocabUrl(level).
   vocabUrl: "https://zlblylqosqwnhudeivpt.supabase.co/rest/v1/vocabulary?order=id.asc",
   deviceLogUrl: "https://zlblylqosqwnhudeivpt.supabase.co/rest/v1/device_logs"
 };
@@ -431,29 +533,31 @@ function sbAuthHeaders() {
 }
 
 // 3. Nạp dữ liệu từ Supabase
-async function initApp() {
-  const progressEl = document.getElementById('global-progress');
-  if (progressEl) progressEl.textContent = 'Đang tải dữ liệu...';
 
-  // Kiểm tra cache — tránh gọi API mỗi lần load trang
-  const cachedData = localStorage.getItem('vocab_cache');
-  const cacheTime  = localStorage.getItem('vocab_cache_time');
-  const ONE_HOUR   = 3600000;
+// URL tải từ vựng của MỘT cấp độ (lọc ở server theo cột jlpt_level).
+// Lưu ý: spec ghi cột 'level' nhưng DB thật dùng 'jlpt_level' (đã chốt ở P2A).
+function buildVocabUrl(level) {
+  return `${STUDENT_CONFIG.supabaseUrl}/rest/v1/vocabulary?order=id.asc${levelFilterParam('jlpt_level', level)}`;
+}
 
-  if (cachedData && cacheTime && (Date.now() - parseInt(cacheTime) < ONE_HOUR)) {
-    window.vocabularyData = JSON.parse(cachedData);
-    await getCurrentSession();
-    startUI();
-    return;
-  }
+// Khóa cache THEO CẤP (khóa cũ 'vocab_cache'/'vocab_cache_time' không còn đọc/ghi, cũng không xóa).
+function vocabCacheKey(level) { return `vocab_cache_${level}`; }
+function vocabCacheTimeKey(level) { return `vocab_cache_time_${level}`; }
 
-  // Fetch từ Supabase REST API
-  try {
-    const response = await fetch(STUDENT_CONFIG.vocabUrl, {
+// Tải toàn bộ từ vựng của 1 cấp, phân trang bằng header Range (PostgREST giới
+// hạn mặc định 1000 dòng/lần). Trả về mảng đã lọc item có id; ném lỗi nếu HTTP lỗi.
+const VOCAB_PAGE_SIZE = 1000;
+async function loadVocabularyForLevel(level) {
+  const url = buildVocabUrl(level);
+  const all = [];
+  for (let from = 0; ; from += VOCAB_PAGE_SIZE) {
+    const response = await fetch(url, {
       headers: {
         'apikey':        STUDENT_CONFIG.supabaseAnonKey,
         'Authorization': `Bearer ${STUDENT_CONFIG.supabaseAnonKey}`,
-        'Content-Type':  'application/json'
+        'Content-Type':  'application/json',
+        'Range-Unit':    'items',
+        'Range':         `${from}-${from + VOCAB_PAGE_SIZE - 1}`
       }
     });
 
@@ -463,20 +567,47 @@ async function initApp() {
 
     // Supabase trả về JSON array trực tiếp — không cần mapping như Google Sheet
     const rows = await response.json();
-    window.vocabularyData = rows.filter(item => item.id);
+    all.push(...rows);
+    if (rows.length < VOCAB_PAGE_SIZE) break;
+  }
+  window.vocabularyData = all.filter(item => item.id);
+  return window.vocabularyData;
+}
+
+async function initApp() {
+  const progressEl = document.getElementById('global-progress');
+  if (progressEl) progressEl.textContent = 'Đang tải dữ liệu...';
+
+  // Thứ tự: session -> cấp độ (profiles.jlpt_level) -> từ vựng -> startUI.
+  await getCurrentSession();
+  await loadCurrentLevel();
+
+  // Kiểm tra cache THEO CẤP — tránh gọi API mỗi lần load trang
+  const level = getCurrentLevel();
+  const cachedData = localStorage.getItem(vocabCacheKey(level));
+  const cacheTime  = localStorage.getItem(vocabCacheTimeKey(level));
+  const ONE_HOUR   = 3600000;
+
+  if (cachedData && cacheTime && (Date.now() - parseInt(cacheTime) < ONE_HOUR)) {
+    window.vocabularyData = JSON.parse(cachedData);
+    startUI();
+    return;
+  }
+
+  // Fetch từ Supabase REST API
+  try {
+    await loadVocabularyForLevel(level);
 
     // Lưu cache
-    localStorage.setItem('vocab_cache', JSON.stringify(window.vocabularyData));
-    localStorage.setItem('vocab_cache_time', Date.now().toString());
+    localStorage.setItem(vocabCacheKey(level), JSON.stringify(window.vocabularyData));
+    localStorage.setItem(vocabCacheTimeKey(level), Date.now().toString());
 
-    await getCurrentSession();
     startUI();
   } catch (err) {
     console.error("Lỗi tải:", err);
     // Fallback: nếu có cache cũ (dù hết hạn) thì vẫn dùng, tránh trang trắng
     if (cachedData) {
       window.vocabularyData = JSON.parse(cachedData);
-      await getCurrentSession();
       startUI();
       if (progressEl) progressEl.textContent = '⚠️ Dùng dữ liệu cũ (offline)';
     } else {
@@ -604,31 +735,61 @@ function startUI() {
     state.activeUnit = units[0];
     renderUnitTabs(units);
     renderUnitContent();
-    updateGlobalProgress();
-    updateReviewBadge(); // hiện số từ cần ôn hôm nay (Spaced Repetition), an toàn nếu badge chưa có trong HTML
-    switchMainSection('vocab'); // panel mặc định khi mở app — thay cho class "active" viết cứng trong HTML
-    renderDebugPanel(); // chỉ hiện khi URL có ?debug=sr, không ảnh hưởng học viên bình thường
-
-    // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
-    if (state.currentUser) {
-      updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
-      loadStreakData(state.currentUser.id);
-      // Đẩy 1 lần dữ liệu SRS cũ (đã có sẵn trong localStorage từ trước khi
-      // có tính năng sync) lên Supabase — best-effort, không chặn UI, tự
-      // đánh dấu đã chạy qua SR_SYNCED_FLAG_KEY nên chỉ thực sự gọi Supabase
-      // ở lần mở app đầu tiên sau khi tính năng này được triển khai.
-      srBackfillLocalToSupabase(state.currentUser.id);
+  } else {
+    // Cấp độ hiện tại chưa có từ vựng: hiện màn trống thay vì để treo màn hình tải.
+    state.activeUnit = null;
+    const tabsBar = document.getElementById('unit-tabs-bar');
+    if (tabsBar) tabsBar.innerHTML = '';
+    const wrap = document.getElementById('unit-content-wrap');
+    if (wrap) {
+      wrap.innerHTML = `
+        <div class="empty-state" style="text-align:center; padding:60px 20px;">
+          <div style="font-size:40px; margin-bottom:10px;">📚</div>
+          <div style="font-weight:600; color:var(--ink);">Chưa có từ vựng cho cấp độ ${escapeHtmlSafe(getCurrentLevel())}.</div>
+        </div>
+      `;
     }
-
-    // Ẩn loading nếu bạn có dùng overlay
-    const overlay = document.getElementById('loading-overlay');
-    if (overlay) overlay.style.display = 'none';
   }
+
+  updateGlobalProgress();
+  updateReviewBadge(); // hiện số từ cần ôn hôm nay (Spaced Repetition), an toàn nếu badge chưa có trong HTML
+  switchMainSection('vocab'); // panel mặc định khi mở app — thay cho class "active" viết cứng trong HTML
+  renderDebugPanel(); // chỉ hiện khi URL có ?debug=sr, không ảnh hưởng học viên bình thường
+
+  // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
+  if (state.currentUser) {
+    updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
+    // Streak đang ẩn (P4): bỏ qua ~3 truy vấn đọc khi UI không hiển thị. Bật lại: xóa `hidden` của
+    // #streak-feature-wrap trong index.html là tự tải lại — không cần sửa code.
+    if (isStreakUiVisible()) loadStreakData(state.currentUser.id);
+    // Đẩy 1 lần dữ liệu SRS cũ (đã có sẵn trong localStorage từ trước khi
+    // có tính năng sync) lên Supabase — best-effort, không chặn UI, tự
+    // đánh dấu đã chạy qua SR_SYNCED_FLAG_KEY nên chỉ thực sự gọi Supabase
+    // ở lần mở app đầu tiên sau khi tính năng này được triển khai.
+    srBackfillLocalToSupabase(state.currentUser.id);
+  }
+
+  // Luôn ẩn loading overlay (kể cả khi cấp độ chưa có từ vựng)
+  const overlay = document.getElementById('loading-overlay');
+  if (overlay) overlay.style.display = 'none';
+}
+
+// Escape tối thiểu cho chuỗi chèn vào innerHTML (dùng cho tên cấp độ).
+function escapeHtmlSafe(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // ============================================================
 //  STREAK (chuỗi ngày học liên tiếp)
 // ============================================================
+
+// Giao diện Streak đang ẩn (xem #streak-feature-wrap trong index.html). loadStreakData() chỉ ĐỌC dữ
+// liệu để hiển thị nên được bỏ qua khi ẩn; việc GHI dữ liệu hoạt động (vocab_review_log,
+// quiz_attempts, study_sessions) nằm ở nơi khác và vẫn chạy bình thường để tích lũy.
+function isStreakUiVisible() {
+  const wrap = document.getElementById('streak-feature-wrap');
+  return !wrap || !wrap.hidden; // không có wrapper (HTML cũ) -> coi như đang hiện
+}
 
 // computeStreakFromDates() và computeBestStreak() giờ nằm ở streak-utils.js
 // (hàm thuần, dùng chung với admin.js) — file đó PHẢI được load TRƯỚC
@@ -1745,17 +1906,18 @@ function refreshBadgeOnAccordion(partKey, score, total) {
 function updateGlobalProgress() {
   const el = document.getElementById('global-progress');
   if (!el || typeof vocabularyData === 'undefined') return;
+  // Chỉ đếm Part thuộc dữ liệu cấp độ đang tải (khóa quiz_<unit>_<part>);
+  // điểm quiz của cấp khác vẫn nằm trong localStorage nhưng không được tính.
   let passedCount = 0;
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key.startsWith('quiz_')) {
-      const val = localStorage.getItem(key);
+  getUnits().forEach((unit) => {
+    getPartsForUnit(unit).forEach((part) => {
+      const val = localStorage.getItem(`quiz_${unit}_${part}`);
       if (val) {
         const [score, total] = val.split('/').map(Number);
         if (score === total && total > 0) passedCount++;
       }
-    }
-  }
+    });
+  });
   el.innerHTML = `Total Progress: <strong>${passedCount}</strong> Section(s) Passed`;
 }
 
@@ -1768,8 +1930,11 @@ function syncData() {
   if (progressEl) progressEl.textContent = 'Đang đồng bộ lại dữ liệu...';
 
   // Xóa bộ nhớ đệm
-  localStorage.removeItem('vocab_cache');
-  localStorage.removeItem('vocab_cache_time');
+  // Xóa cache từ vựng của TẤT CẢ cấp (khóa theo cấp), rồi initApp tải lại cấp hiện tại.
+  JLPT_LEVELS.forEach((lv) => {
+    localStorage.removeItem(vocabCacheKey(lv));
+    localStorage.removeItem(vocabCacheTimeKey(lv));
+  });
 
   // Gọi lại hàm initApp để tải mới hoàn toàn
   initApp().then(() => {
@@ -1818,8 +1983,9 @@ async function updateMistakeReviewBadge() {
 
     const { count, error } = await supabaseClient
       .from('question_mistake_tracker')
-      .select('id', { count: 'exact', head: true })
+      .select('id, question_bank!inner(jlpt_level)', { count: 'exact', head: true })
       .eq('user_id', state.currentUser.id)
+      .eq('question_bank.jlpt_level', getCurrentLevel()) // chỉ câu thuộc cấp HIỆN TẠI
       .lte('due_date', today);
 
     if (error) throw error;
@@ -2043,6 +2209,10 @@ function setActiveReviewTab(tabKey) {
 
   const streakBlock = document.getElementById('review-vocab-streak-block');
   if (streakBlock) streakBlock.style.display = (tabKey === 'vocab') ? 'block' : 'none';
+
+  // Tab "Đề cần làm lại" hiện lưới thẻ nhiều cột -> nới rộng khung (class review-wide trong style.css).
+  const reviewWrap = document.querySelector('#section-review .review-page-wrap');
+  if (reviewWrap) reviewWrap.classList.toggle('review-wide', tabKey === 'examretry');
 }
 
 // ============================================================
@@ -2057,7 +2227,8 @@ function setActiveReviewTab(tabKey) {
 //  dùng chung #review-zone với các tab Review khác.
 // ============================================================
 
-// Mở tab "Câu hỏi hay sai" — gọi từ nút tab trong index.html
+// Mở tab "Câu hỏi hay sai" — gọi từ nút tab trong index.html.
+// Chỉ câu thuộc cấp HIỆN TẠI (question_bank.jlpt_level, server); badge cũng đếm theo cấp đó.
 async function openMistakeReview() {
   stopAllAudio();
   switchMainSection('review');
@@ -2082,8 +2253,9 @@ async function openMistakeReview() {
 
     const { data: rows, error } = await supabaseClient
       .from('question_mistake_tracker')
-      .select('id, question_id, wrong_count, due_date, question_bank ( id, question_type, question_text, audio_url, choices, correct_answer, explanation )')
+      .select('id, question_id, wrong_count, due_date, question_bank!inner ( id, question_type, question_text, audio_url, choices, correct_answer, explanation, jlpt_level )')
       .eq('user_id', state.currentUser.id)
+      .eq('question_bank.jlpt_level', getCurrentLevel()) // chỉ câu thuộc cấp HIỆN TẠI (cột thật: jlpt_level)
       .lte('due_date', today);
 
     if (error) throw error;
@@ -2304,9 +2476,12 @@ function renderMistakeQuizSummary() {
   updateMistakeReviewBadge();
 }
 
-// Mở tab "Đề cần làm lại" — gọi từ nút tab trong index.html
+// Mở tab "Đề cần làm lại" — gọi từ nút tab trong index.html.
+// Luôn lọc theo cấp HIỆN TẠI của học viên (exams.jlpt_level, server), không phụ
+// thuộc cấp đang xem ở Luyện đề; đề cấp thấp luyện tự do không có next_retry_date nên không vào đây.
 async function openExamRetryReview() {
   stopAllAudio();
+  setActiveReviewTab('examretry'); // đổi nút tab active, ẩn khối streak, nới rộng khung
 
   const zone = document.getElementById('review-zone');
   if (!zone) {
@@ -2329,8 +2504,9 @@ async function openExamRetryReview() {
     // phạm vi module Luyện đề, không phải vocab.
     const { data: rows, error } = await supabaseClient
       .from('exam_attempts')
-      .select('id, exam_id, attempt_number, total_score, total_possible, next_retry_date, exams ( id, title, pass_threshold_pct )')
+      .select('id, exam_id, attempt_number, total_score, total_possible, next_retry_date, exams!inner ( id, title, pass_threshold_pct, jlpt_level )')
       .eq('user_id', state.currentUser.id)
+      .eq('exams.jlpt_level', getCurrentLevel()) // chỉ đề thuộc cấp HIỆN TẠI (cột thật: jlpt_level)
       .eq('status', 'needs_retry')
       .lte('next_retry_date', today)
       .order('next_retry_date', { ascending: true });
@@ -2362,7 +2538,7 @@ function renderExamRetryReviewList(rows) {
     return;
   }
 
-  zone.innerHTML = rows.map(r => {
+  zone.innerHTML = '<div class="exam-grid">' + rows.map(r => {
     const exam = r.exams || {};
     const scoreText = (r.total_score != null && r.total_possible != null)
       ? `${r.total_score}/${r.total_possible}`
@@ -2388,7 +2564,7 @@ function renderExamRetryReviewList(rows) {
         </div>
       </div>
     `;
-  }).join('');
+  }).join('') + '</div>';
 }
 
 /*
