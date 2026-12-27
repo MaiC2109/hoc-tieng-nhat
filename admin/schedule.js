@@ -1,0 +1,1311 @@
+'use strict';
+
+// Mục "Lịch học" (admin). Tiền tố schedule/sch để tránh trùng tên toàn cục.
+var scheduleState = {
+  initialized: false, tab: 'edit', studentId: null, students: [],
+  weekStart: null, original: [], draft: [], daysOriginal: {}, daysDraft: {},
+  extraDays: { sat: false, sun: false }, dirty: false,
+  catalog: { level: null, vocabPairs: [], exams: [] }, overviewStart: null
+};
+
+var SCHEDULE_TABS = ['edit', 'overview', 'progress'];
+
+function loadScheduleSection() {
+  if (!scheduleState.initialized) {
+    scheduleState.initialized = true;
+    SCHEDULE_TABS.forEach(function (tab) {
+      var btn = document.getElementById('schedule-tab-' + tab + '-btn');
+      if (btn) btn.addEventListener('click', function () { switchScheduleTab(tab); });
+    });
+  }
+  // Có thay đổi chưa lưu thì giữ nguyên, không tải lại.
+  if (scheduleState.dirty) return;
+  switchScheduleTab(scheduleState.tab);
+}
+
+function switchScheduleTab(tab) {
+  if (SCHEDULE_TABS.indexOf(tab) === -1) return;
+  scheduleState.tab = tab;
+  SCHEDULE_TABS.forEach(function (t) {
+    var btn = document.getElementById('schedule-tab-' + t + '-btn');
+    var box = document.getElementById('schedule-tab-' + t);
+    var on = t === tab;
+    if (btn) btn.classList.toggle('active', on);
+    if (box) box.hidden = !on;
+  });
+  var fn = tab === 'edit' ? window.renderScheduleEdit
+         : tab === 'overview' ? window.renderScheduleOverview : null;
+  if (typeof fn === 'function') fn();
+}
+
+function scheduleCanLeave() {
+  if (scheduleSaving || scheduleCopying) return false;
+  if (!scheduleState.dirty) return true;
+  if (confirm('Tuần này có thay đổi chưa lưu. Rời đi và bỏ thay đổi?')) {
+    scheduleState.dirty = false;
+    return true;
+  }
+  return false;
+}
+
+window.addEventListener('beforeunload', function (e) {
+  if (scheduleState.dirty) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ============================================================
+//  TAB "SOẠN LỊCH" — chọn học viên/tuần và hiển thị (chỉ xem)
+// ============================================================
+
+var SCHEDULE_SKILL_LABELS = {
+  vocab: 'Từ vựng', grammar: 'Ngữ pháp', kanji: 'Kanji',
+  listening: 'Nghe', reading: 'Đọc', other: 'Khác'
+};
+var SCHEDULE_DAY_NAMES = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+var scheduleLoadToken = 0;       // chống race khi đổi học viên/tuần nhanh
+var scheduleCatalogCache = {};   // level -> catalog
+var scheduleEditStatus = 'idle'; // idle | loading | error | ready
+var scheduleEditError = '';
+var scheduleCopying = false;      // đang tải tuần trước để sao chép
+var scheduleSaving = false;       // đang ghi DB (chống bấm đúp, chặn đổi tuần)
+var scheduleMsgTimer = null;
+var scheduleIncludeLower = false; // tick "Hiện cả đề cấp thấp hơn" (dùng chung)
+var SCH_SKILLS = ['vocab', 'grammar', 'kanji', 'listening', 'reading', 'other'];
+var scheduleExamTitles = {};     // id đề -> tiêu đề (cho đề ngoài catalog cấp độ)
+
+// ── Ngày (chuỗi 'YYYY-MM-DD', tính bằng UTC để không lệch múi giờ) ──
+function scheduleAddDays(dateStr, n) {
+  var p = dateStr.split('-');
+  var d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n));
+  return d.toISOString().slice(0, 10);
+}
+function scheduleMondayOf(dateStr) {
+  var p = dateStr.split('-');
+  var dow = (new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay() + 6) % 7;
+  return scheduleAddDays(dateStr, -dow);
+}
+function scheduleTodayVN() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+function scheduleDM(dateStr) {
+  var p = dateStr.split('-');
+  return p[2] + '/' + p[1];
+}
+function scheduleWeekLabel(weekStart) {
+  var end = scheduleAddDays(weekStart, 6);
+  return 'Tuần ' + scheduleDM(weekStart) + ' – ' + scheduleDM(end) + '/' + end.slice(0, 4);
+}
+function scheduleClone(v) { return JSON.parse(JSON.stringify(v)); }
+
+// ── Tải dữ liệu ──
+async function scheduleRest(path) {
+  var res = await fetch(ADMIN_CONFIG.supabaseUrl + '/rest/v1/' + path, { headers: await sbAuthedHeaders() });
+  if (!res.ok) throw new Error('Lỗi tải dữ liệu (' + res.status + ')');
+  return res.json();
+}
+
+async function scheduleLoadStudents() {
+  var r = await supabaseClient
+    .from(ADMIN_CONFIG.profilesTable)
+    .select('id, email, full_name, jlpt_level')
+    .order('full_name', { ascending: true });
+  if (r.error) throw r.error;
+  scheduleState.students = r.data || [];
+}
+
+// Danh mục đích theo cấp độ: các cặp Unit/Part và các đề thi. level rỗng/không hợp lệ → rỗng.
+// includeLower=true: lấy thêm đề của các cấp thấp hơn. Mỗi đề gắn skillCode (chỉ đề loại 'skill').
+async function scheduleLoadCatalog(level, includeLower) {
+  var lv = isValidJlptLevel(level) ? normalizeJlptLevel(level) : null;
+  if (!lv) return { level: null, vocabPairs: [], exams: [] };
+  var key = lv + (includeLower ? '+' : '');
+  if (scheduleCatalogCache[key]) return scheduleCatalogCache[key];
+  var q = encodeURIComponent(lv);
+  var levels = includeLower ? JLPT_LEVELS.slice(0, JLPT_LEVELS.indexOf(lv) + 1) : [lv];
+  var examFilter = levels.length > 1 ? 'in.(' + levels.join(',') + ')' : 'eq.' + q;
+  var results = await Promise.all([
+    scheduleRest('units?select=id,name&jlpt_level=eq.' + q),
+    scheduleRest('exams?select=id,title,exam_type,jlpt_level,is_published,available_from&jlpt_level=' + examFilter + '&order=title.asc'),
+    scheduleLoadSkillMap()
+  ]);
+  var units = results[0], exams = results[1], skillMap = results[2], pairs = [];
+  exams.forEach(function (e) { e.skillCode = (e.exam_type === 'skill' && skillMap[e.id]) || null; });
+  if (units.length) {
+    var ids = units.map(function (u) { return u.id; }).join(',');
+    var parts = await scheduleRest('parts?select=id,unit_id,name&unit_id=in.(' + ids + ')');
+    units.forEach(function (u) {
+      pairs.push({ unit: u.name, part: '', hasUnderscore: u.name.indexOf('_') !== -1 });
+      parts.filter(function (p) { return p.unit_id === u.id; }).forEach(function (p) {
+        pairs.push({ unit: u.name, part: p.name, hasUnderscore: u.name.indexOf('_') !== -1 || p.name.indexOf('_') !== -1 });
+      });
+    });
+  }
+  var cat = { level: lv, vocabPairs: pairs, exams: exams };
+  scheduleCatalogCache[key] = cat;
+  return cat;
+}
+
+// { exam_id: skills.code } cho đề loại 'skill' (1 section). Lỗi → rỗng (chỉ mất phần gợi ý).
+async function scheduleLoadSkillMap() {
+  try {
+    var r = await Promise.all([
+      scheduleRest('skills?select=id,code'),
+      scheduleRest('exam_sections?select=exam_id,skill_id')
+    ]);
+    var codeById = {}, map = {};
+    r[0].forEach(function (k) { codeById[k.id] = k.code; });
+    r[1].forEach(function (x) { if (x.skill_id != null && codeById[x.skill_id]) map[x.exam_id] = codeById[x.skill_id]; });
+    return map;
+  } catch (e) { console.error('Không tải được kỹ năng của đề:', e); return {}; }
+}
+
+// Mục + ghi chú ngày của 1 tuần. days: { 'YYYY-MM-DD': {note} }
+async function scheduleLoadWeek(studentId, weekStart) {
+  var from = weekStart, to = scheduleAddDays(weekStart, 6);
+  var range = '&plan_date=gte.' + from + '&plan_date=lte.' + to;
+  var uid = encodeURIComponent(studentId);
+  var res = await Promise.all([
+    scheduleRest('study_plan_items?select=*&user_id=eq.' + uid + range + '&order=plan_date.asc,sort_order.asc'),
+    scheduleRest('study_plan_days?select=*&user_id=eq.' + uid + range)
+  ]);
+  var days = {};
+  res[1].forEach(function (d) { days[d.plan_date] = { note: d.note || '' }; });
+  return { items: res[0], days: days };
+}
+
+// Tiêu đề các đề được gắn nhưng không nằm trong catalog cấp độ hiện tại.
+async function scheduleLoadMissingExamTitles(items) {
+  var known = {};
+  scheduleState.catalog.exams.forEach(function (e) { known[e.id] = true; });
+  var need = [];
+  items.forEach(function (it) {
+    if (it.target_exam_id && !known[it.target_exam_id] && !(it.target_exam_id in scheduleExamTitles) && need.indexOf(it.target_exam_id) === -1) need.push(it.target_exam_id);
+  });
+  if (!need.length) return;
+  try {
+    var rows = await scheduleRest('exams?select=id,title&id=in.(' + need.join(',') + ')');
+    need.forEach(function (id) { scheduleExamTitles[id] = null; });
+    rows.forEach(function (e) { scheduleExamTitles[e.id] = e.title; });
+  } catch (e) { console.error(e); }
+}
+
+function scheduleCurrentStudent() {
+  return scheduleState.students.find(function (s) { return s.id === scheduleState.studentId; }) || null;
+}
+function scheduleLevelMissing() {
+  var st = scheduleCurrentStudent();
+  return !!st && !isValidJlptLevel(st.jlpt_level);
+}
+
+async function scheduleReloadWeek() {
+  var token = ++scheduleLoadToken;
+  var st = scheduleCurrentStudent();
+  if (!st) { scheduleEditStatus = 'idle'; scheduleRenderBody(); return; }
+  scheduleEditStatus = 'loading';
+  scheduleRenderBody();
+  try {
+    var catalog = await scheduleLoadCatalog(st.jlpt_level, scheduleIncludeLower);
+    var week = await scheduleLoadWeek(st.id, scheduleState.weekStart);
+    if (token !== scheduleLoadToken) return;
+    scheduleState.catalog = catalog;
+    scheduleState.original = scheduleClone(week.items);
+    scheduleState.draft = scheduleClone(week.items);
+    scheduleState.daysOriginal = scheduleClone(week.days);
+    scheduleState.daysDraft = scheduleClone(week.days);
+    scheduleState.dirty = false;
+    await scheduleLoadMissingExamTitles(week.items);
+    if (token !== scheduleLoadToken) return;
+    scheduleEditStatus = 'ready';
+  } catch (err) {
+    if (token !== scheduleLoadToken) return;
+    console.error('Lỗi tải lịch học:', err);
+    scheduleEditStatus = 'error';
+    scheduleEditError = (err && err.message) || 'Không tải được lịch học';
+  }
+  scheduleRenderBody();
+}
+
+// ── Giao diện ──
+function renderScheduleEdit() {
+  var box = document.getElementById('schedule-tab-edit');
+  if (!box) return;
+  if (!box.dataset.built) {
+    box.dataset.built = '1';
+    box.innerHTML = '<div id="sch-toolbar"></div><div id="sch-save-msg"></div><div id="sch-body"></div>';
+    box.addEventListener('click', scheduleOnEditClick);
+    box.addEventListener('change', scheduleOnEditChange);
+    box.addEventListener('input', function (e) { scheduleOnInput(e.target); });
+  }
+  if (scheduleState.dirty) return;
+  if (!scheduleState.weekStart) scheduleState.weekStart = scheduleMondayOf(scheduleTodayVN());
+  if (!scheduleState.students.length) {
+    document.getElementById('sch-body').innerHTML = '<div class="empty-state">Đang tải...</div>';
+    scheduleLoadStudents().then(function () {
+      if (scheduleState.students.length === 1 && !scheduleState.studentId) scheduleState.studentId = scheduleState.students[0].id;
+      scheduleRenderToolbar();
+      scheduleReloadWeek();
+    }).catch(function (err) {
+      console.error('Lỗi tải học viên:', err);
+      scheduleEditStatus = 'error';
+      scheduleEditError = 'Không tải được danh sách học viên';
+      scheduleRenderToolbar();
+      scheduleRenderBody();
+    });
+    return;
+  }
+  scheduleRenderToolbar();
+  scheduleReloadWeek();
+}
+
+function scheduleDayHasContent(date) {
+  return scheduleState.draft.some(function (it) { return it.plan_date === date; })
+    || !!(scheduleState.daysDraft[date] && scheduleState.daysDraft[date].note);
+}
+
+// Danh sách <option> học viên dùng chung cho 2 tab (đồng bộ scheduleState.studentId).
+function scheduleStudentOptions() {
+  var s = scheduleState;
+  return '<option value="">— Chọn học viên —</option>' + s.students.map(function (st) {
+    var name = st.full_name || '(chưa có tên)';
+    var lv = isValidJlptLevel(st.jlpt_level) ? normalizeJlptLevel(st.jlpt_level) : 'chưa có cấp độ';
+    return '<option value="' + escHtml(st.id) + '"' + (st.id === s.studentId ? ' selected' : '') + '>'
+      + escHtml(name + ' (' + (st.email || '') + ') — ' + lv) + '</option>';
+  }).join('');
+}
+
+function scheduleRenderToolbar() {
+  var el = document.getElementById('sch-toolbar');
+  if (!el) return;
+  var s = scheduleState;
+  var opts = scheduleStudentOptions();
+  var sat = scheduleAddDays(s.weekStart || scheduleMondayOf(scheduleTodayVN()), 5);
+  var sun = scheduleAddDays(s.weekStart || scheduleMondayOf(scheduleTodayVN()), 6);
+  function dayBtn(key, date, label) {
+    if (scheduleDayHasContent(date)) return '';
+    var on = s.extraDays[key];
+    return '<button type="button" class="btn btn-outline" data-sch-act="toggle-' + key + '">' + (on ? '− ' : '+ ') + label + '</button>';
+  }
+  el.innerHTML =
+    '<div class="admin-vocab-toolbar sch-toolbar">'
+    + '<div class="admin-filter-group">'
+    + '<select class="admin-select sch-student-select" data-sch-student>' + opts + '</select>'
+    + '<button type="button" class="btn btn-outline" data-sch-act="prev">◀ Tuần trước</button>'
+    + '<span class="sch-week-label">' + escHtml(scheduleWeekLabel(s.weekStart || scheduleMondayOf(scheduleTodayVN()))) + '</span>'
+    + '<button type="button" class="btn btn-outline" data-sch-act="next">Tuần sau ▶</button>'
+    + '<button type="button" class="btn btn-outline" data-sch-act="today">Tuần này</button>'
+    + dayBtn('sat', sat, 'Thứ 7') + dayBtn('sun', sun, 'Chủ nhật')
+    + '</div>'
+    + '<div class="admin-toolbar-actions">'
+    + '<button type="button" class="btn btn-outline" id="sch-copy-btn" data-sch-act="copy-prev"' + (scheduleEditStatus === 'ready' && !scheduleSaving && !scheduleCopying ? '' : ' disabled') + '>Sao chép tuần trước</button>'
+    + '<button type="button" class="btn btn-outline" id="sch-import-btn" data-sch-act="import-csv"' + (scheduleEditStatus === 'ready' && !scheduleSaving && !scheduleCopying ? '' : ' disabled') + '>Import CSV</button>'
+    + '<span class="sch-dirty-label" id="sch-dirty-label"' + (s.dirty ? '' : ' hidden') + '>● Chưa lưu</span>'
+    + '<button type="button" class="btn btn-primary" id="sch-save-btn" data-sch-act="save"' + (s.dirty && !scheduleSaving && scheduleEditStatus === 'ready' ? '' : ' disabled') + '>' + (scheduleSaving ? 'Đang lưu...' : 'Lưu tuần') + '</button>'
+    + '</div></div>';
+}
+
+function scheduleRenderBody() {
+  var el = document.getElementById('sch-body');
+  if (!el) return;
+  var s = scheduleState;
+  if (scheduleEditStatus === 'error') {
+    el.innerHTML = '<div class="empty-state sch-error">' + escHtml(scheduleEditError)
+      + '<div><button type="button" class="btn btn-outline" data-sch-act="retry">Thử lại</button></div></div>';
+    return;
+  }
+  if (!scheduleCurrentStudent()) {
+    el.innerHTML = '<div class="empty-state">Chọn học viên để xem lịch học</div>';
+    return;
+  }
+  if (scheduleEditStatus === 'loading') {
+    el.innerHTML = '<div class="empty-state">Đang tải...</div>';
+    return;
+  }
+  scheduleRenderToolbar();
+  var today = scheduleTodayVN();
+  var html = scheduleLevelMissing()
+    ? '<div class="sch-warn">Học viên chưa có cấp độ; chưa chọn được đích Vocab/Đề.</div>' : '';
+  html += '<div class="sch-grid">';
+  for (var i = 0; i < 7; i++) {
+    var date = scheduleAddDays(s.weekStart, i);
+    if (i === 5 && !(s.extraDays.sat || scheduleDayHasContent(date))) continue;
+    if (i === 6 && !(s.extraDays.sun || scheduleDayHasContent(date))) continue;
+    html += '<div class="sch-day' + (date === today ? ' is-today' : '') + '" data-sch-day="' + date + '">'
+      + scheduleDayInner(date) + '</div>';
+  }
+  html += '</div>';
+  el.innerHTML = html;
+}
+
+// ── Soạn mục (chỉ sửa bản nháp trong bộ nhớ) ──
+function scheduleDayItems(date) {
+  return scheduleState.draft.filter(function (it) { return it.plan_date === date; })
+    .sort(function (a, b) { return a.sort_order - b.sort_order; });
+}
+function scheduleFindItem(id) {
+  return scheduleState.draft.find(function (it) { return it.id === id; }) || null;
+}
+function scheduleDayIndex(date) {
+  for (var i = 0; i < 7; i++) if (scheduleAddDays(scheduleState.weekStart, i) === date) return i;
+  return 0;
+}
+
+function schNormItem(it) {
+  return [it.id, it.plan_date, it.sort_order, it.skill, it.target_type, it.target_unit || '',
+    it.target_part || '', it.target_exam_id || '', (it.instruction || '').trim(),
+    (it.extra_link_url || '').trim(), (it.extra_link_label || '').trim()].join('\u0001');
+}
+function schNormDays(days) {
+  var out = [];
+  Object.keys(days).sort().forEach(function (d) {
+    var n = ((days[d] && days[d].note) || '').trim();
+    if (n) out.push(d + '\u0001' + n);
+  });
+  return out.join('\u0002');
+}
+function schNormItems(list) {
+  return list.map(schNormItem).sort().join('\u0002');
+}
+function schIsDirty() {
+  var s = scheduleState;
+  return schNormItems(s.original) !== schNormItems(s.draft) || schNormDays(s.daysOriginal) !== schNormDays(s.daysDraft);
+}
+function scheduleRefreshDirty() {
+  scheduleState.dirty = schIsDirty();
+  var lbl = document.getElementById('sch-dirty-label');
+  if (lbl) lbl.hidden = !scheduleState.dirty;
+  var btn = document.getElementById('sch-save-btn');
+  if (btn) btn.disabled = !scheduleState.dirty || scheduleSaving || scheduleEditStatus !== 'ready';
+}
+
+function scheduleLinkError(url) {
+  url = (url || '').trim();
+  if (!url) return '';
+  if (url.length > 2000) return 'Link dài quá 2000 ký tự';
+  try {
+    var u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'Link không hợp lệ (chỉ nhận http/https)';
+  } catch (e) { return 'Link không hợp lệ (chỉ nhận http/https)'; }
+  return '';
+}
+
+function scheduleExamLabel(e) {
+  return e.title + ' — ' + e.jlpt_level + (e.is_published ? '' : ' — [Chưa publish]');
+}
+
+// Cảnh báo đỏ/vàng của 1 mục (không bao gồm hành động của người dùng đang gõ dở).
+function scheduleItemWarns(it) {
+  var red = [], yellow = [], cat = scheduleState.catalog;
+  var err = scheduleLinkError(it.extra_link_url);
+  if (err) red.push(err);
+  if (it.target_type !== 'none' && scheduleLevelMissing()) yellow.push('Học viên chưa có cấp độ; chưa chọn được đích Vocab/Đề.');
+  if (it.target_type === 'vocab') {
+    if (cat.level) {
+      if (!it.target_unit) red.push('Chưa chọn Unit.');
+      else if (!cat.vocabPairs.some(function (p) { return p.unit === it.target_unit && (p.part || '') === (it.target_part || ''); })) {
+        red.push('Unit/Part này không còn tồn tại trong danh mục của cấp ' + cat.level + '.');
+      }
+    }
+    var sel = cat.vocabPairs.find(function (p) { return p.unit === it.target_unit && (p.part || '') === (it.target_part || ''); });
+    if (sel && sel.hasUnderscore) yellow.push('Tên chứa dấu _ sẽ không mở đúng bài ở phía học viên');
+  } else if (it.target_type === 'exam') {
+    var ex = it.target_exam_id && cat.exams.find(function (e) { return e.id === it.target_exam_id; });
+    if (!it.target_exam_id) red.push('Chưa chọn đề, hoặc đề này không còn tồn tại.');
+    else if (!ex) {
+      if (scheduleExamTitles[it.target_exam_id]) yellow.push('Đề này không nằm trong danh sách hiện tại (khác cấp độ).');
+      else red.push('Đề này không còn tồn tại.');
+    } else {
+      if (!ex.is_published) yellow.push('Đề này chưa publish, học viên chưa mở được.');
+      if (ex.available_from && String(ex.available_from).slice(0, 10) > it.plan_date) {
+        yellow.push('Đề này chỉ mở từ ' + String(ex.available_from).slice(0, 10) + ', sau ngày học này.');
+      }
+    }
+  }
+  return { red: red, yellow: yellow };
+}
+
+function scheduleWarnsHtml(it) {
+  var w = scheduleItemWarns(it);
+  return w.red.map(function (m) { return '<div class="sch-warn is-red">' + escHtml(m) + '</div>'; }).join('')
+    + w.yellow.map(function (m) { return '<div class="sch-warn">' + escHtml(m) + '</div>'; }).join('');
+}
+
+function scheduleOpt(value, label, selected) {
+  return '<option value="' + escHtml(value) + '"' + (selected ? ' selected' : '') + '>' + escHtml(label) + '</option>';
+}
+
+function scheduleTargetHtml(it) {
+  var cat = scheduleState.catalog;
+  if (it.target_type === 'vocab') {
+    var units = [];
+    cat.vocabPairs.forEach(function (p) { if (units.indexOf(p.unit) === -1) units.push(p.unit); });
+    var uopts = [scheduleOpt('', '— Chọn Unit —', !it.target_unit)];
+    if (it.target_unit && units.indexOf(it.target_unit) === -1) units.push(it.target_unit);
+    units.forEach(function (u) { uopts.push(scheduleOpt(u, 'Unit ' + u, u === it.target_unit)); });
+    var parts = cat.vocabPairs.filter(function (p) { return p.unit === it.target_unit && p.part; }).map(function (p) { return p.part; });
+    if (it.target_part && parts.indexOf(it.target_part) === -1) parts.push(it.target_part);
+    var popts = [scheduleOpt('', '— Cả Unit (không chọn Part) —', !it.target_part)];
+    parts.forEach(function (pt) { popts.push(scheduleOpt(pt, 'Part ' + pt, pt === it.target_part)); });
+    return '<div class="sch-field-row">'
+      + '<select class="admin-select" data-f="target_unit">' + uopts.join('') + '</select>'
+      + '<select class="admin-select" data-f="target_part"' + (it.target_unit ? '' : ' disabled') + '>' + popts.join('') + '</select></div>';
+  }
+  if (it.target_type === 'exam') {
+    var all = cat.exams.slice();
+    var opts = [scheduleOpt('', '— Chọn đề —', !it.target_exam_id)];
+    var sug = all.filter(function (e) { return e.skillCode && e.skillCode === it.skill; });
+    var rest = all.filter(function (e) { return sug.indexOf(e) === -1; });
+    function group(label, list) {
+      return '<optgroup label="' + escHtml(label) + '">' + list.map(function (e) {
+        return scheduleOpt(e.id, scheduleExamLabel(e), e.id === it.target_exam_id);
+      }).join('') + '</optgroup>';
+    }
+    if (sug.length) { opts.push(group('Gợi ý', sug)); if (rest.length) opts.push(group('Tất cả đề', rest)); }
+    else rest.forEach(function (e) { opts.push(scheduleOpt(e.id, scheduleExamLabel(e), e.id === it.target_exam_id)); });
+    if (it.target_exam_id && !all.some(function (e) { return e.id === it.target_exam_id; })) {
+      opts.push(scheduleOpt(it.target_exam_id, scheduleExamTitles[it.target_exam_id] || '(đề không còn tồn tại)', true));
+    }
+    return '<select class="admin-select" data-f="target_exam_id">' + opts.join('') + '</select>'
+      + '<label class="sch-check"><input type="checkbox" data-sch-lower' + (scheduleIncludeLower ? ' checked' : '') + '> Hiện cả đề cấp thấp hơn</label>';
+  }
+  return '';
+}
+
+function scheduleItemFormHtml(it, idx, count) {
+  var skillOpts = SCH_SKILLS.map(function (c) { return scheduleOpt(c, SCHEDULE_SKILL_LABELS[c], c === it.skill); }).join('');
+  var tt = it.target_type;
+  var ttOpts = scheduleOpt('none', 'Không có', tt === 'none') + scheduleOpt('vocab', 'Vocab (Unit-Part)', tt === 'vocab')
+    + scheduleOpt('exam', 'Đề thi', tt === 'exam');
+  var urlBad = !!scheduleLinkError(it.extra_link_url);
+  return '<div class="sch-item" data-sch-item="' + escHtml(it.id) + '">'
+    + '<div class="sch-item-top">'
+    + '<select class="admin-select" data-f="skill" title="Kỹ năng">' + skillOpts + '</select>'
+    + '<select class="admin-select" data-f="target_type" title="Đích đến">' + ttOpts + '</select>'
+    + '<div class="admin-row-actions">'
+    + '<button type="button" class="admin-row-action-btn" data-sch-act="item-up" title="Lên"' + (idx === 0 ? ' disabled' : '') + '>▲</button>'
+    + '<button type="button" class="admin-row-action-btn" data-sch-act="item-down" title="Xuống"' + (idx === count - 1 ? ' disabled' : '') + '>▼</button>'
+    + '<button type="button" class="admin-row-action-btn danger" data-sch-act="item-del" title="Xóa mục"><i class="ti ti-trash"></i></button>'
+    + '</div></div>'
+    + scheduleTargetHtml(it)
+    + (it.target_type === 'none' && !(it.instruction || '').trim() ? '<div class="sch-none-label">Chưa gắn đích</div>' : '')
+    + '<textarea class="admin-select sch-textarea" data-f="instruction" rows="2" placeholder="Hướng dẫn (tùy chọn)">' + escHtml(it.instruction || '') + '</textarea>'
+    + '<div class="sch-field-row">'
+    + '<input type="text" class="admin-select' + (urlBad ? ' is-invalid' : '') + '" data-f="extra_link_url" maxlength="2100" placeholder="Link phụ (https://...)" value="' + escHtml(it.extra_link_url || '') + '">'
+    + '<input type="text" class="admin-select" data-f="extra_link_label" maxlength="200" placeholder="Nhãn link" value="' + escHtml(it.extra_link_label || '') + '">'
+    + '<button type="button" class="btn btn-outline" data-sch-act="link-preview">Xem thử</button></div>'
+    + '<div class="sch-item-warns">' + scheduleWarnsHtml(it) + '</div>'
+    + '</div>';
+}
+
+function scheduleDayInner(date) {
+  var items = scheduleDayItems(date);
+  var note = (scheduleState.daysDraft[date] && scheduleState.daysDraft[date].note) || '';
+  return '<div class="sch-day-head">' + SCHEDULE_DAY_NAMES[scheduleDayIndex(date)] + ' ' + scheduleDM(date) + '</div>'
+    + '<textarea class="admin-select sch-textarea" data-sch-note rows="2" placeholder="Ghi chú ngày (tùy chọn)">' + escHtml(note) + '</textarea>'
+    + (items.length ? items.map(function (it, i) { return scheduleItemFormHtml(it, i, items.length); }).join('')
+                    : '<div class="sch-day-empty">Chưa có mục</div>')
+    + '<button type="button" class="btn btn-outline sch-add-btn" data-sch-act="item-add">+ Thêm mục</button>';
+}
+
+function scheduleRerenderDay(date) {
+  var card = document.querySelector('[data-sch-day="' + date + '"]');
+  if (card) card.innerHTML = scheduleDayInner(date);
+}
+
+// Sau mọi thay đổi cấu trúc: vẽ lại thẻ ngày, cập nhật nhãn "Chưa lưu" và nút Thứ 7/CN.
+function scheduleAfterChange(date) {
+  scheduleRefreshDirty();
+  if (date) scheduleRerenderDay(date);
+  scheduleRenderToolbar();
+}
+
+function scheduleAddItem(date) {
+  var s = scheduleState, items = scheduleDayItems(date);
+  s.draft.push({
+    id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid(),
+    user_id: s.studentId, plan_date: date,
+    sort_order: items.length ? items[items.length - 1].sort_order + 1 : 0,
+    skill: 'vocab', target_type: 'none', target_unit: null, target_part: null, target_exam_id: null,
+    instruction: null, extra_link_url: null, extra_link_label: null
+  });
+  scheduleAfterChange(date);
+}
+function scheduleFallbackUuid() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+    var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+  });
+}
+
+function scheduleMoveItem(id, dir) {
+  var it = scheduleFindItem(id); if (!it) return;
+  var items = scheduleDayItems(it.plan_date), i = items.indexOf(it), j = i + dir;
+  if (j < 0 || j >= items.length) return;
+  var tmp = items[i]; items[i] = items[j]; items[j] = tmp;
+  items.forEach(function (x, k) { x.sort_order = k; });
+  scheduleAfterChange(it.plan_date);
+}
+
+function scheduleDeleteItem(id) {
+  var it = scheduleFindItem(id); if (!it) return;
+  if (!confirm('Xóa mục này? Nếu học viên đã tick mục này thì tiến độ của mục cũng bị xóa theo.')) return;
+  scheduleState.draft = scheduleState.draft.filter(function (x) { return x.id !== id; });
+  scheduleDayItems(it.plan_date).forEach(function (x, k) { x.sort_order = k; });
+  scheduleAfterChange(it.plan_date);
+}
+
+// Gợi ý đích theo kỹ năng — chỉ áp dụng khi mục đang "Không có".
+function scheduleSuggestTarget(it) {
+  if (it.target_type !== 'none') return;
+  if (it.skill === 'vocab') it.target_type = 'vocab';
+  else if (['listening', 'reading', 'grammar'].indexOf(it.skill) !== -1 &&
+    scheduleState.catalog.exams.some(function (e) { return e.skillCode === it.skill; })) it.target_type = 'exam';
+}
+
+function scheduleSetTargetType(it, type) {
+  it.target_type = type;
+  if (type !== 'vocab') { it.target_unit = null; it.target_part = null; }
+  if (type !== 'exam') it.target_exam_id = null;
+}
+
+function scheduleOnSelectChange(el) {
+  var itemEl = el.closest('[data-sch-item]');
+  var it = itemEl && scheduleFindItem(itemEl.dataset.schItem);
+  if (!it) return;
+  var f = el.dataset.f, v = el.value;
+  if (f === 'skill') { it.skill = v; scheduleSuggestTarget(it); }
+  else if (f === 'target_type') scheduleSetTargetType(it, v);
+  else if (f === 'target_unit') { it.target_unit = v || null; it.target_part = null; }
+  else if (f === 'target_part') it.target_part = v || null;
+  else if (f === 'target_exam_id') it.target_exam_id = v || null;
+  else return;
+  scheduleAfterChange(it.plan_date);
+}
+
+// Gõ chữ: chỉ ghi nháp + cập nhật cảnh báo tại chỗ, KHÔNG vẽ lại để giữ con trỏ.
+function scheduleOnInput(el) {
+  var s = scheduleState;
+  if (el.hasAttribute('data-sch-note')) {
+    var date = el.closest('[data-sch-day]').dataset.schDay;
+    if (el.value.trim()) s.daysDraft[date] = { note: el.value };
+    else delete s.daysDraft[date];
+    scheduleRefreshDirty();
+    return;
+  }
+  var itemEl = el.closest('[data-sch-item]');
+  var it = itemEl && scheduleFindItem(itemEl.dataset.schItem);
+  var f = el.dataset.f;
+  if (!it || (f !== 'instruction' && f !== 'extra_link_url' && f !== 'extra_link_label')) return;
+  it[f] = el.value === '' ? null : el.value;
+  if (f === 'extra_link_url') {
+    el.classList.toggle('is-invalid', !!scheduleLinkError(el.value));
+    itemEl.querySelector('.sch-item-warns').innerHTML = scheduleWarnsHtml(it);
+  }
+  scheduleRefreshDirty();
+}
+
+function scheduleLinkPreview(itemEl) {
+  var it = scheduleFindItem(itemEl.dataset.schItem); if (!it) return;
+  var url = (it.extra_link_url || '').trim();
+  var err = url ? scheduleLinkError(url) : 'Chưa nhập link';
+  if (err) {
+    itemEl.querySelector('.sch-item-warns').innerHTML = scheduleWarnsHtml(it)
+      + (url ? '' : '<div class="sch-warn is-red">' + escHtml(err) + '</div>');
+    return;
+  }
+  window.open(new URL(url).href, '_blank', 'noopener,noreferrer');
+}
+
+async function scheduleToggleLower(checked) {
+  scheduleIncludeLower = checked;
+  var st = scheduleCurrentStudent(); if (!st) return;
+  try {
+    scheduleState.catalog = await scheduleLoadCatalog(st.jlpt_level, checked);
+  } catch (err) {
+    console.error(err);
+    scheduleIncludeLower = !checked;
+    alert('Không tải được danh sách đề, thử lại.');
+  }
+  scheduleRenderBody();
+}
+
+// ── Lưu tuần (batch) ──
+function scheduleShowMsg(kind, lines, autoHideMs) {
+  var el = document.getElementById('sch-save-msg');
+  if (!el) return;
+  clearTimeout(scheduleMsgTimer);
+  if (!lines || !lines.length) { el.innerHTML = ''; return; }
+  var body = lines.length === 1 ? escHtml(lines[0])
+    : '<ul>' + lines.map(function (l) { return '<li>' + escHtml(l) + '</li>'; }).join('') + '</ul>';
+  el.innerHTML = '<div class="sch-warn ' + (kind === 'ok' ? 'is-ok' : 'is-red') + '" role="status">' + body + '</div>';
+  if (autoHideMs) scheduleMsgTimer = setTimeout(function () { el.innerHTML = ''; }, autoHideMs);
+  el.scrollIntoView({ block: 'nearest' });
+}
+
+// Trả về danh sách lỗi chặn lưu (rỗng = hợp lệ).
+function scheduleValidateDraft() {
+  var errors = [];
+  for (var i = 0; i < 7; i++) {
+    var date = scheduleAddDays(scheduleState.weekStart, i);
+    scheduleDayItems(date).forEach(function (it, k) {
+      var where = SCHEDULE_DAY_NAMES[scheduleDayIndex(date)] + ' ' + scheduleDM(date) + ' · mục ' + (k + 1)
+        + ' (' + (SCHEDULE_SKILL_LABELS[it.skill] || it.skill) + '): ';
+      var red = scheduleItemWarns(it).red.slice();
+      if (it.target_type === 'vocab' && !it.target_unit && red.indexOf('Chưa chọn Unit.') === -1) red.push('Chưa chọn Unit.');
+      if (SCH_SKILLS.indexOf(it.skill) === -1) red.push('Kỹ năng không hợp lệ.');
+      red.forEach(function (m) { errors.push(where + m); });
+    });
+  }
+  return errors;
+}
+
+function scheduleRowForDb(it, userId) {
+  function t(v) { v = (v == null ? '' : String(v)).trim(); return v === '' ? null : v; }
+  return {
+    id: it.id, user_id: userId, plan_date: it.plan_date, sort_order: it.sort_order, skill: it.skill,
+    target_type: it.target_type,
+    target_unit: it.target_type === 'vocab' ? t(it.target_unit) : null,
+    target_part: it.target_type === 'vocab' ? t(it.target_part) : null,
+    target_exam_id: it.target_type === 'exam' ? (it.target_exam_id || null) : null,
+    instruction: t(it.instruction), extra_link_url: t(it.extra_link_url), extra_link_label: t(it.extra_link_label)
+  };
+}
+
+function scheduleSetSaving(on) {
+  scheduleSaving = on;
+  var body = document.getElementById('sch-body');
+  if (body) body.classList.toggle('is-saving', on);
+  scheduleRenderToolbar();
+  scheduleRefreshDirty();
+}
+
+async function scheduleSaveWeek() {
+  var s = scheduleState;
+  if (scheduleSaving || !s.dirty || !s.studentId) return;
+  var errors = scheduleValidateDraft();
+  if (errors.length) { scheduleShowMsg('error', ['Chưa lưu được, cần sửa:'].concat(errors)); return; }
+  scheduleShowMsg('', []);
+
+  var userId = s.studentId;
+  var origById = {}, draftIds = {};
+  s.original.forEach(function (it) { origById[it.id] = it; });
+  var toUpsert = [];
+  s.draft.forEach(function (it) {
+    draftIds[it.id] = true;
+    if (!origById[it.id] || schNormItem(origById[it.id]) !== schNormItem(it)) toUpsert.push(scheduleRowForDb(it, userId));
+  });
+  var toDelete = s.original.filter(function (it) { return !draftIds[it.id]; }).map(function (it) { return it.id; });
+
+  // Ghi chú: các ngày có ghi chú khác bản gốc (so sau khi trim); trống + chưa có dòng → bỏ qua.
+  var dayRows = [], dates = {};
+  Object.keys(s.daysOriginal).concat(Object.keys(s.daysDraft)).forEach(function (d) { dates[d] = true; });
+  Object.keys(dates).sort().forEach(function (d) {
+    var o = ((s.daysOriginal[d] && s.daysOriginal[d].note) || '').trim();
+    var n = ((s.daysDraft[d] && s.daysDraft[d].note) || '').trim();
+    if (o !== n) dayRows.push({ user_id: userId, plan_date: d, note: n === '' ? null : n });
+  });
+
+  scheduleSetSaving(true);
+  var done = [], todo = [];
+  if (toUpsert.length) todo.push('lưu mục');
+  if (toDelete.length) todo.push('xóa mục');
+  if (dayRows.length) todo.push('lưu ghi chú');
+  var stage = '';
+  try {
+    if (toUpsert.length) {
+      stage = 'lưu mục';
+      var r1 = await supabaseClient.from('study_plan_items').upsert(toUpsert, { onConflict: 'id' });
+      if (r1.error) throw r1.error;
+      done.push('lưu mục'); todo = todo.filter(function (x) { return x !== 'lưu mục'; });
+    }
+    if (toDelete.length) {
+      stage = 'xóa mục';
+      var r2 = await supabaseClient.from('study_plan_items').delete().in('id', toDelete).eq('user_id', userId);
+      if (r2.error) throw r2.error;
+      done.push('xóa mục'); todo = todo.filter(function (x) { return x !== 'xóa mục'; });
+    }
+    if (dayRows.length) {
+      stage = 'lưu ghi chú';
+      var r3 = await supabaseClient.from('study_plan_days').upsert(dayRows, { onConflict: 'user_id,plan_date' });
+      if (r3.error) throw r3.error;
+      done.push('lưu ghi chú'); todo = todo.filter(function (x) { return x !== 'lưu ghi chú'; });
+    }
+  } catch (err) {
+    console.error('Lỗi lưu tuần:', err);
+    scheduleSetSaving(false);
+    scheduleShowMsg('error', [
+      'Lỗi khi ' + stage + ': ' + ((err && err.message) || 'không rõ nguyên nhân'),
+      'Đã làm: ' + (done.length ? done.join(', ') : 'chưa có gì') + '. Chưa làm: ' + todo.join(', ') + '.',
+      'Bản nháp được giữ nguyên, bấm "Lưu tuần" để thử lại.'
+    ]);
+    return;
+  }
+
+  // Ghi xong: tải lại từ DB cho original/draft khớp DB.
+  s.dirty = false;
+  scheduleSaving = false;
+  await scheduleReloadWeek();
+  scheduleSetSaving(false);
+  if (scheduleEditStatus === 'ready') scheduleShowMsg('ok', ['Đã lưu tuần'], 4000);
+  else scheduleShowMsg('ok', ['Đã lưu tuần, nhưng chưa tải lại được dữ liệu mới. Bấm "Thử lại".']);
+}
+
+// ── Sao chép tuần trước (chỉ vào bản nháp) ──
+async function scheduleCopyPreviousWeek() {
+  var s = scheduleState;
+  if (scheduleSaving || scheduleCopying || scheduleEditStatus !== 'ready' || !s.studentId) return;
+  if (s.dirty && !confirm('Tuần này có thay đổi chưa lưu. Sao chép sẽ thêm vào bản nháp hiện tại. Tiếp tục?')) return;
+
+  var studentId = s.studentId, weekStart = s.weekStart, token = scheduleLoadToken;
+  scheduleCopying = true;
+  scheduleRenderToolbar();
+  scheduleShowMsg('', []);
+  var prev;
+  try {
+    prev = await scheduleLoadWeek(studentId, scheduleAddDays(weekStart, -7));
+  } catch (err) {
+    console.error('Lỗi tải tuần trước:', err);
+    scheduleCopying = false;
+    scheduleRenderToolbar();
+    scheduleShowMsg('error', ['Không tải được tuần trước: ' + ((err && err.message) || 'lỗi không rõ')]);
+    return;
+  }
+  scheduleCopying = false;
+  // Người dùng đã đổi học viên/tuần trong lúc tải → bỏ kết quả.
+  if (s.studentId !== studentId || s.weekStart !== weekStart || token !== scheduleLoadToken) { scheduleRenderToolbar(); return; }
+  scheduleRenderToolbar();
+
+  if (!prev.items.length) { scheduleShowMsg('error', ['Tuần trước chưa có mục nào']); return; }
+
+  var replace = false;
+  if (s.draft.length) {
+    var append = confirm('Tuần này đã có ' + s.draft.length + ' mục.\n\nOK = "Thêm vào cuối" (giữ mục hiện có, nối thêm mục sao chép).\nHủy = chọn cách khác.');
+    if (!append) {
+      replace = confirm('Thay thế các mục hiện có bằng mục sao chép?\n(Mục cũ chỉ bị xóa khỏi DB khi bạn bấm "Lưu tuần".)\n\nOK = Thay thế.\nHủy = không sao chép.');
+      if (!replace) return;
+    }
+  }
+  if (replace) { s.draft = []; s.daysDraft = {}; }
+
+  // Nhóm mục tuần trước theo ngày, giữ thứ tự; ngày +7.
+  var byDate = {}, copied = [];
+  prev.items.slice().sort(function (a, b) { return a.sort_order - b.sort_order; }).forEach(function (it) {
+    (byDate[it.plan_date] = byDate[it.plan_date] || []).push(it);
+  });
+  Object.keys(byDate).sort().forEach(function (oldDate) {
+    var date = scheduleAddDays(oldDate, 7), existing = scheduleDayItems(date);
+    var base = existing.length ? existing[existing.length - 1].sort_order + 1 : 0;
+    byDate[oldDate].forEach(function (it, k) {
+      var copy = {
+        id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid(),
+        user_id: studentId, plan_date: date, sort_order: base + k,
+        skill: it.skill, target_type: it.target_type, target_unit: it.target_unit || null,
+        target_part: it.target_part || null, target_exam_id: it.target_exam_id || null,
+        instruction: it.instruction || null, extra_link_url: it.extra_link_url || null,
+        extra_link_label: it.extra_link_label || null
+      };
+      s.draft.push(copy); copied.push(copy);
+    });
+  });
+  // Ghi chú ngày: nếu cả hai có ghi chú thì giữ ghi chú hiện có.
+  Object.keys(prev.days).forEach(function (oldDate) {
+    var note = (prev.days[oldDate].note || '').trim(), date = scheduleAddDays(oldDate, 7);
+    if (note && !(s.daysDraft[date] && (s.daysDraft[date].note || '').trim())) s.daysDraft[date] = { note: prev.days[oldDate].note };
+  });
+  if (scheduleDayHasContent(scheduleAddDays(weekStart, 5))) s.extraDays.sat = true;
+  if (scheduleDayHasContent(scheduleAddDays(weekStart, 6))) s.extraDays.sun = true;
+
+  await scheduleLoadMissingExamTitles(copied);
+  if (s.studentId !== studentId || s.weekStart !== weekStart) return;
+  scheduleRefreshDirty();
+  scheduleRenderBody();
+  scheduleShowMsg('ok', ['Đã sao chép ' + copied.length + ' mục (chưa lưu)'], 6000);
+}
+
+// ── Import khung lịch từ CSV (ghi thẳng DB, không đụng mục cũ) ──
+var SCH_IMPORT_MAX_ITEMS = 400;
+var SCH_SKILL_ALIASES = {
+  'vocab': 'vocab', 'tu vung': 'vocab', 'tuvung': 'vocab',
+  'grammar': 'grammar', 'ngu phap': 'grammar',
+  'kanji': 'kanji', 'han tu': 'kanji',
+  'listening': 'listening', 'nghe': 'listening', 'nghe hieu': 'listening',
+  'reading': 'reading', 'doc': 'reading', 'doc hieu': 'reading',
+  'other': 'other', 'khac': 'other'
+};
+
+// 'YYYY-MM-DD' | 'D/M/YYYY' | 'D-M-YYYY' | 'D.M.YYYY' → 'YYYY-MM-DD' hoặc null.
+function schParseUserDate(str) {
+  var t = String(str == null ? '' : str).trim(), y, m, d, mt;
+  if ((mt = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +mt[1]; m = +mt[2]; d = +mt[3]; }
+  else if ((mt = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/.exec(t))) { d = +mt[1]; m = +mt[2]; y = +mt[3]; }
+  else return null;
+  var dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return dt.toISOString().slice(0, 10);
+}
+// Tên kỹ năng (mã hoặc tiếng Việt, không phân biệt hoa thường/dấu) → mã kỹ năng hoặc null.
+function schParseSkill(str) {
+  var k = String(str == null ? '' : str).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase().trim().replace(/\s+/g, ' ');
+  return SCH_SKILL_ALIASES[k] || null;
+}
+function schDateLabel(date) {
+  var p = date.split('-');
+  var dow = (new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay() + 6) % 7;
+  return SCHEDULE_DAY_NAMES[dow] + ' ' + p[2] + '/' + p[1] + '/' + p[0];
+}
+
+function scheduleImportCsv() {
+  var s = scheduleState;
+  if (scheduleSaving || scheduleCopying) return;
+  if (!s.studentId) { scheduleShowMsg('error', ['Hãy chọn học viên trước khi import.']); return; }
+  if (s.dirty) { scheduleShowMsg('error', ['Tuần này có thay đổi chưa lưu. Hãy bấm "Lưu tuần" trước khi import (import ghi thẳng vào DB).']); return; }
+  scheduleShowMsg('', []);
+  var input = document.getElementById('sch-import-file');
+  if (!input) {
+    input = document.createElement('input');
+    input.type = 'file'; input.accept = '.csv,text/csv'; input.id = 'sch-import-file'; input.hidden = true;
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      input.value = '';
+      if (f) scheduleHandleCsvFile(f);
+    });
+    document.body.appendChild(input);
+  }
+  input.click();
+}
+
+function scheduleParseCsvFile(file) {
+  return new Promise(function (resolve, reject) {
+    if (typeof Papa === 'undefined') { reject(new Error('Thiếu thư viện PapaParse')); return; }
+    Papa.parse(file, {
+      header: true, skipEmptyLines: true,
+      transformHeader: function (h) { return h.trim().toLowerCase(); },
+      complete: resolve, error: reject
+    });
+  });
+}
+
+// Trả về { errors:[], notes:[], rows:[{line,date,skills:[]}], total }
+function scheduleValidateCsv(res) {
+  var out = { errors: [], notes: [], days: {}, total: 0 };
+  var fields = (res.meta && res.meta.fields) || [];
+  var missing = ['date', 'skills'].filter(function (c) { return fields.indexOf(c) === -1; });
+  if (missing.length) {
+    out.errors.push('Thiếu cột: ' + missing.join(', ') + '. Dòng tiêu đề cần có đúng 2 cột "date" và "skills".');
+    return out;
+  }
+  var extra = fields.filter(function (c) { return c !== 'date' && c !== 'skills'; });
+  if (extra.length) out.notes.push('Bỏ qua cột không dùng: ' + extra.join(', '));
+  var bad = JSON.stringify(res.data || []).indexOf('\uFFFD') !== -1 || fields.join('').indexOf('\uFFFD') !== -1;
+  if (bad) { out.errors.push('File có ký tự lỗi mã hóa (�). Hãy lưu file CSV mã hóa UTF-8.'); return out; }
+  (res.errors || []).forEach(function (e) {
+    if (e.code === 'TooFewFields' || e.code === 'TooManyFields' || e.code === 'UndetectableDelimiter') return;
+    out.errors.push('Dòng ' + ((e.row || 0) + 2) + ': lỗi định dạng CSV (' + e.message + ')');
+  });
+  (res.data || []).forEach(function (row, i) {
+    var line = i + 2;
+    var rawDate = (row.date || '').trim(), rawSkills = (row.skills || '').trim();
+    var date = schParseUserDate(rawDate);
+    if (!date) out.errors.push('Dòng ' + line + ': ngày \'' + rawDate + '\' không hợp lệ');
+    if (!rawSkills) { out.errors.push('Dòng ' + line + ': cột skills đang trống'); return; }
+    var list = [];
+    rawSkills.split(/[,;|\/\n+]+/).forEach(function (part) {
+      if (!part.trim()) return;
+      var code = schParseSkill(part);
+      if (!code) out.errors.push('Dòng ' + line + ': kỹ năng \'' + part.trim() + '\' không hợp lệ (dùng: ' + SCH_SKILLS.join(', ') + ')');
+      else list.push(code);
+    });
+    if (!list.length) { if (rawSkills) out.errors.push('Dòng ' + line + ': không có kỹ năng nào hợp lệ'); return; }
+    if (date) {
+      (out.days[date] = out.days[date] || []).push.apply(out.days[date], list);
+      out.total += list.length;
+    }
+  });
+  if (out.total > SCH_IMPORT_MAX_ITEMS) {
+    out.errors.push('File tạo ra ' + out.total + ' mục, vượt giới hạn ' + SCH_IMPORT_MAX_ITEMS + ' mục. Hãy chia nhỏ file.');
+  }
+  if (!out.errors.length && !out.total) out.errors.push('File không có dòng dữ liệu nào.');
+  return out;
+}
+
+// Mục đã có của học viên trong khoảng ngày: { 'YYYY-MM-DD': {count, maxSort} } (có phân trang).
+async function scheduleLoadExistingDays(studentId, from, to) {
+  var map = {}, offset = 0, page = 1000;
+  for (;;) {
+    var rows = await scheduleRest('study_plan_items?select=id,plan_date,sort_order&user_id=eq.' + encodeURIComponent(studentId)
+      + '&plan_date=gte.' + from + '&plan_date=lte.' + to + '&order=plan_date.asc,sort_order.asc&limit=' + page + '&offset=' + offset);
+    rows.forEach(function (r) {
+      var e = map[r.plan_date] = map[r.plan_date] || { count: 0, maxSort: -1 };
+      e.count++; if (r.sort_order > e.maxSort) e.maxSort = r.sort_order;
+    });
+    if (rows.length < page) break;
+    offset += page;
+  }
+  return map;
+}
+
+function scheduleCloseImportModal() {
+  var o = document.getElementById('sch-import-overlay'), m = document.getElementById('sch-import-modal');
+  if (o) o.remove(); if (m) m.remove();
+}
+
+function scheduleOpenImportModal(innerHtml) {
+  scheduleCloseImportModal();
+  var o = document.createElement('div');
+  o.className = 'admin-overlay'; o.id = 'sch-import-overlay';
+  var m = document.createElement('div');
+  m.className = 'admin-slide-panel admin-modal-centered admin-slide-panel-wide'; m.id = 'sch-import-modal';
+  m.setAttribute('role', 'dialog');
+  m.innerHTML = '<div class="admin-slide-panel-header"><h3>Import khung lịch từ CSV</h3>'
+    + '<button type="button" class="admin-slide-close-btn" data-sch-imp="cancel" aria-label="Đóng"><i class="ti ti-x"></i></button></div>'
+    + '<div class="admin-slide-panel-body">' + innerHtml + '</div>';
+  document.body.appendChild(o); document.body.appendChild(m);
+  return m;
+}
+
+async function scheduleHandleCsvFile(file) {
+  var s = scheduleState, studentId = s.studentId;
+  var res;
+  try { res = await scheduleParseCsvFile(file); }
+  catch (err) {
+    console.error(err);
+    scheduleShowMsg('error', ['Không đọc được file CSV: ' + ((err && err.message) || 'lỗi không rõ')]);
+    return;
+  }
+  var v = scheduleValidateCsv(res);
+  var dates = Object.keys(v.days).sort();
+  var existing = {};
+  if (!v.errors.length) {
+    try { existing = await scheduleLoadExistingDays(studentId, dates[0], dates[dates.length - 1]); }
+    catch (err) {
+      console.error(err);
+      scheduleShowMsg('error', ['Không kiểm tra được các ngày đã có mục: ' + ((err && err.message) || 'lỗi không rõ')]);
+      return;
+    }
+  }
+  if (s.studentId !== studentId) return;
+  scheduleShowImportPreview(file.name, v, dates, existing, studentId);
+}
+
+function scheduleShowImportPreview(fileName, v, dates, existing, studentId) {
+  var st = { mode: 'skip', busy: false };
+  var hasExisting = dates.some(function (d) { return existing[d]; });
+  var html = '<p class="admin-hint">File: <strong>' + escHtml(fileName) + '</strong>. Số dòng tính theo các dòng có dữ liệu (dòng 1 là tiêu đề).</p>';
+  v.notes.forEach(function (n) { html += '<div class="sch-warn">' + escHtml(n) + '</div>'; });
+  if (v.errors.length) {
+    html += '<div class="sch-warn is-red"><strong>Có ' + v.errors.length + ' lỗi, chưa thể import. Hãy sửa file rồi chọn lại:</strong><ul>'
+      + v.errors.map(function (e) { return '<li>' + escHtml(e) + '</li>'; }).join('') + '</ul></div>'
+      + '<div class="admin-form-actions"><button type="button" class="btn btn-outline" data-sch-imp="cancel">Hủy</button></div>';
+    scheduleOpenImportModal(html).addEventListener('click', onClick);
+    return;
+  }
+  if (hasExisting) {
+    html += '<div class="admin-form-group"><label>Ngày đã có mục — chỉ chọn một cách cho cả file:</label>'
+      + '<label class="sch-check"><input type="radio" name="sch-imp-mode" value="skip" checked> Bỏ qua ngày đã có mục (mặc định)</label>'
+      + '<label class="sch-check"><input type="radio" name="sch-imp-mode" value="append"> Thêm vào cuối ngày</label>'
+      + '<div class="admin-hint-text">Mục đã có không bao giờ bị xóa hay sửa.</div></div>';
+  }
+  html += '<div class="admin-table-scroll"><table class="admin-vocab-table"><thead><tr><th>Ngày</th><th>Kỹ năng sẽ tạo</th><th>Trạng thái</th></tr></thead><tbody id="sch-imp-rows"></tbody></table></div>'
+    + '<p class="admin-hint" id="sch-imp-summary"></p><div class="sch-warn is-red" id="sch-imp-err" hidden></div>'
+    + '<div class="admin-form-actions"><button type="button" class="btn btn-outline" data-sch-imp="cancel">Hủy</button>'
+    + '<button type="button" class="btn btn-primary" id="sch-imp-go" data-sch-imp="go">Tạo mục</button></div>';
+  var modal = scheduleOpenImportModal(html);
+
+  function plan() {
+    var days = 0, items = 0, rows = [];
+    dates.forEach(function (d) {
+      var ex = existing[d], skipped = !!ex && st.mode === 'skip';
+      var skills = v.days[d];
+      if (!skipped) { days++; items += skills.length; }
+      rows.push({ date: d, skills: skills, ex: ex, skipped: skipped });
+    });
+    return { days: days, items: items, rows: rows };
+  }
+  function paint() {
+    var p = plan();
+    modal.querySelector('#sch-imp-rows').innerHTML = p.rows.map(function (r) {
+      var status = !r.ex ? 'Mới' : ('Đã có ' + r.ex.count + ' mục' + (r.skipped ? ' — sẽ bỏ qua' : ' — thêm vào cuối'));
+      return '<tr' + (r.skipped ? ' style="opacity:.5"' : '') + '><td>' + escHtml(schDateLabel(r.date)) + '</td><td>'
+        + r.skills.map(function (c) { return '<span class="question-picker-tag">' + escHtml(SCHEDULE_SKILL_LABELS[c]) + '</span> '; }).join('')
+        + '</td><td>' + escHtml(status) + '</td></tr>';
+    }).join('');
+    modal.querySelector('#sch-imp-summary').textContent = 'Sẽ tạo ' + p.items + ' mục cho ' + p.days + ' ngày.';
+    modal.querySelector('#sch-imp-go').disabled = st.busy || p.items === 0;
+  }
+  paint();
+  modal.addEventListener('change', function (e) {
+    if (e.target.name === 'sch-imp-mode') { st.mode = e.target.value; paint(); }
+  });
+  modal.addEventListener('click', onClick);
+
+  async function onClick(e) {
+    var b = e.target.closest('[data-sch-imp]');
+    if (!b || st.busy) return;
+    if (b.dataset.schImp === 'cancel') { scheduleCloseImportModal(); return; }
+    if (b.dataset.schImp !== 'go') return;
+    var p = plan();
+    if (!p.items) return;
+    if (!confirm('Tạo ' + p.items + ' mục cho ' + p.days + ' ngày?')) return;
+    var rows = [];
+    p.rows.forEach(function (r) {
+      if (r.skipped) return;
+      var base = r.ex ? r.ex.maxSort + 1 : 0;
+      r.skills.forEach(function (code, k) {
+        rows.push({
+          id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid(),
+          user_id: studentId, plan_date: r.date, sort_order: base + k, skill: code, target_type: 'none',
+          target_unit: null, target_part: null, target_exam_id: null,
+          instruction: null, extra_link_url: null, extra_link_label: null
+        });
+      });
+    });
+    st.busy = true; scheduleSaving = true; paint();
+    var errBox = modal.querySelector('#sch-imp-err'); errBox.hidden = true;
+    try {
+      var r = await supabaseClient.from('study_plan_items').upsert(rows, { onConflict: 'id' });
+      if (r.error) throw r.error;
+    } catch (err) {
+      console.error('Lỗi import CSV:', err);
+      st.busy = false; scheduleSaving = false; paint();
+      errBox.textContent = 'Không ghi được: ' + ((err && err.message) || 'lỗi không rõ') + '. Chưa có mục nào được tạo, có thể thử lại.';
+      errBox.hidden = false;
+      return;
+    }
+    scheduleSaving = false;
+    scheduleCloseImportModal();
+    var wk = scheduleState.weekStart, wkEnd = scheduleAddDays(wk, 6);
+    var outside = rows.some(function (x) { return x.plan_date < wk || x.plan_date > wkEnd; });
+    if (scheduleState.studentId === studentId) await scheduleReloadWeek();
+    scheduleShowMsg('ok', ['Đã tạo ' + rows.length + ' mục' + (outside ? ' (có mục nằm ngoài tuần đang xem)' : '')], 8000);
+  }
+}
+
+// ============================================================
+//  TAB "TỔNG QUAN" — 4 tuần × 7 ngày, chỉ đọc DB
+//  (Nút "Xem như học viên": làm sau — mục 7 câu 8.)
+// ============================================================
+var scheduleOvStatus = 'idle';   // idle | loading | error | ready
+var scheduleOvError = '';
+var scheduleOvData = { items: [], days: {}, titles: {} };
+var scheduleOvToken = 0;
+
+function scheduleOvStart() {
+  if (!scheduleState.overviewStart) scheduleState.overviewStart = scheduleMondayOf(scheduleTodayVN());
+  return scheduleState.overviewStart;
+}
+
+async function scheduleLoadOverview(studentId, start) {
+  var to = scheduleAddDays(start, 27);
+  var range = '&plan_date=gte.' + start + '&plan_date=lte.' + to;
+  var uid = encodeURIComponent(studentId);
+  var res = await Promise.all([
+    scheduleRest('study_plan_items?select=plan_date,skill,target_type,target_unit,target_part,target_exam_id,sort_order&user_id=eq.'
+      + uid + range + '&order=plan_date.asc,sort_order.asc&limit=1000'),
+    scheduleRest('study_plan_days?select=plan_date,note&user_id=eq.' + uid + range)
+  ]);
+  var days = {};
+  res[1].forEach(function (d) { if ((d.note || '').trim()) days[d.plan_date] = d.note; });
+  var ids = [];
+  res[0].forEach(function (it) { if (it.target_exam_id && ids.indexOf(it.target_exam_id) === -1) ids.push(it.target_exam_id); });
+  var titles = {};
+  if (ids.length) {
+    try {
+      (await scheduleRest('exams?select=id,title&id=in.(' + ids.join(',') + ')')).forEach(function (e) { titles[e.id] = e.title; });
+    } catch (e) { console.error('Không tải được tên đề:', e); }
+  }
+  return { items: res[0], days: days, titles: titles };
+}
+
+async function scheduleOvReload() {
+  var token = ++scheduleOvToken, s = scheduleState;
+  if (!s.studentId) { scheduleOvStatus = 'idle'; scheduleOvRenderBody(); return; }
+  scheduleOvStatus = 'loading';
+  scheduleOvRenderBody();
+  try {
+    var data = await scheduleLoadOverview(s.studentId, scheduleOvStart());
+    if (token !== scheduleOvToken) return;
+    scheduleOvData = data;
+    scheduleOvStatus = 'ready';
+  } catch (err) {
+    if (token !== scheduleOvToken) return;
+    console.error('Lỗi tải tổng quan lịch học:', err);
+    scheduleOvStatus = 'error';
+    scheduleOvError = (err && err.message) || 'Không tải được tổng quan';
+  }
+  scheduleOvRenderBody();
+}
+
+function renderScheduleOverview() {
+  var box = document.getElementById('schedule-tab-overview');
+  if (!box) return;
+  if (!box.dataset.built) {
+    box.dataset.built = '1';
+    box.innerHTML = '<div id="sch-ov-toolbar"></div><div id="sch-ov-body"></div>';
+    box.addEventListener('click', scheduleOvOnClick);
+    box.addEventListener('change', scheduleOvOnChange);
+    box.addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-sch-ov-date]')) { e.preventDefault(); scheduleOvOnClick(e); }
+    });
+  }
+  scheduleOvStart();
+  var go = function () { scheduleOvRenderToolbar(); scheduleOvReload(); };
+  if (scheduleState.students.length) { go(); return; }
+  document.getElementById('sch-ov-body').innerHTML = '<div class="empty-state">Đang tải...</div>';
+  scheduleLoadStudents().then(function () {
+    if (scheduleState.students.length === 1 && !scheduleState.studentId) scheduleState.studentId = scheduleState.students[0].id;
+    go();
+  }).catch(function (err) {
+    console.error('Lỗi tải học viên:', err);
+    scheduleOvStatus = 'error';
+    scheduleOvError = 'Không tải được danh sách học viên';
+    scheduleOvRenderBody();
+  });
+}
+
+function scheduleOvRenderToolbar() {
+  var el = document.getElementById('sch-ov-toolbar');
+  if (!el) return;
+  var start = scheduleOvStart(), end = scheduleAddDays(start, 27);
+  el.innerHTML = '<div class="admin-vocab-toolbar sch-toolbar"><div class="admin-filter-group">'
+    + '<select class="admin-select sch-student-select" data-sch-ov-student>' + scheduleStudentOptions() + '</select>'
+    + '<button type="button" class="btn btn-outline" data-sch-ov-act="prev">◀ 4 tuần trước</button>'
+    + '<span class="sch-week-label">' + escHtml(scheduleDM(start) + ' – ' + scheduleDM(end) + '/' + end.slice(0, 4)) + '</span>'
+    + '<button type="button" class="btn btn-outline" data-sch-ov-act="today">Tuần này</button>'
+    + '<button type="button" class="btn btn-outline" data-sch-ov-act="next">4 tuần sau ▶</button>'
+    + '</div></div>';
+}
+
+function scheduleChipLabel(it) {
+  var skill = SCHEDULE_SKILL_LABELS[it.skill] || it.skill || '';
+  function short(name, prefix) {
+    var n = String(name || '').trim(), m = /(\d+)(?!.*\d)/.exec(n);
+    return m ? prefix + m[1] : n.slice(0, 8).trim();
+  }
+  if (it.target_type === 'vocab' && it.target_unit) {
+    return skill + ' ' + short(it.target_unit, 'U') + (it.target_part ? '-' + short(it.target_part, 'P') : '');
+  }
+  if (it.target_type === 'exam' && it.target_exam_id) {
+    var title = scheduleOvData.titles[it.target_exam_id];
+    return skill + ' Đề ' + (title ? (title.length > 12 ? title.slice(0, 12) + '…' : title) : '?');
+  }
+  return skill;
+}
+function scheduleChipTitle(it) {
+  var skill = SCHEDULE_SKILL_LABELS[it.skill] || it.skill || '', target;
+  if (it.target_type === 'vocab' && it.target_unit) target = 'Unit ' + it.target_unit + (it.target_part ? ' · Part ' + it.target_part : '');
+  else if (it.target_type === 'exam' && it.target_exam_id) target = 'Đề: ' + (scheduleOvData.titles[it.target_exam_id] || '(không tải được tên đề)');
+  else target = 'Chưa gắn đích';
+  return skill + ' — ' + target;
+}
+
+function scheduleOvRenderBody() {
+  var el = document.getElementById('sch-ov-body');
+  if (!el) return;
+  if (scheduleOvStatus === 'error') {
+    el.innerHTML = '<div class="empty-state sch-error">' + escHtml(scheduleOvError)
+      + '<div><button type="button" class="btn btn-outline" data-sch-ov-act="retry">Thử lại</button></div></div>';
+    return;
+  }
+  if (!scheduleState.studentId) { el.innerHTML = '<div class="empty-state">Chọn học viên để xem tổng quan lịch học</div>'; return; }
+  if (scheduleOvStatus !== 'ready') { el.innerHTML = '<div class="empty-state">Đang tải...</div>'; return; }
+
+  var start = scheduleOvStart(), today = scheduleTodayVN(), byDate = {};
+  scheduleOvData.items.forEach(function (it) { (byDate[it.plan_date] = byDate[it.plan_date] || []).push(it); });
+  var html = '<div class="sch-ov-scroll"><div class="sch-ov-grid"><div class="sch-ov-row sch-ov-headrow"><div></div>'
+    + SCHEDULE_DAY_NAMES.map(function (n) { return '<div class="sch-ov-colhead">' + n + '</div>'; }).join('') + '</div>';
+  for (var w = 0; w < 4; w++) {
+    var ws = scheduleAddDays(start, w * 7), we = scheduleAddDays(ws, 6), has = false, cells = '';
+    for (var i = 0; i < 7; i++) {
+      var date = scheduleAddDays(ws, i), items = byDate[date] || [], note = scheduleOvData.days[date];
+      if (items.length) has = true;
+      cells += '<div class="sch-ov-cell' + (items.length ? '' : ' is-empty') + (i >= 5 ? ' is-weekend' : '')
+        + (date === today ? ' is-today' : '') + '" role="button" tabindex="0" data-sch-ov-date="' + date + '" title="Mở tuần này trong Soạn lịch">'
+        + '<div class="sch-ov-date">' + scheduleDM(date)
+        + (note ? ' <span title="' + escHtml(note.length > 120 ? note.slice(0, 120) + '…' : note) + '">📝</span>' : '') + '</div>'
+        + (items.length ? items.map(function (it) {
+            return '<span class="question-picker-tag sch-chip" title="' + escHtml(scheduleChipTitle(it)) + '">' + escHtml(scheduleChipLabel(it)) + '</span>';
+          }).join('') : '<div class="sch-ov-none">Chưa có mục</div>')
+        + '</div>';
+    }
+    html += '<div class="sch-ov-row"><div class="sch-ov-weeklabel" role="button" tabindex="0" data-sch-ov-date="' + ws + '" title="Mở tuần này trong Soạn lịch">'
+      + escHtml(scheduleDM(ws) + ' – ' + scheduleDM(we))
+      + '<div><span class="exam-status-badge ' + (has ? 'is-published' : 'is-draft') + '">' + (has ? 'Đã soạn' : 'Trống') + '</span></div></div>'
+      + cells + '</div>';
+  }
+  el.innerHTML = html + '</div></div>';
+}
+
+function scheduleOvOnChange(e) {
+  if (!e.target.matches('[data-sch-ov-student]')) return;
+  var sel = e.target, prev = scheduleState.studentId || '';
+  if (!scheduleCanLeave()) { sel.value = prev; return; }
+  scheduleState.studentId = sel.value || null;
+  scheduleState.extraDays = { sat: false, sun: false };
+  scheduleOvReload();
+}
+
+function scheduleOvOnClick(e) {
+  var s = scheduleState;
+  var cell = e.target.closest('[data-sch-ov-date]');
+  if (cell) {
+    if (!scheduleCanLeave()) return;
+    s.weekStart = scheduleMondayOf(cell.dataset.schOvDate);
+    s.extraDays = { sat: false, sun: false };
+    switchScheduleTab('edit');
+    return;
+  }
+  var btn = e.target.closest('[data-sch-ov-act]');
+  if (!btn) return;
+  var act = btn.dataset.schOvAct;
+  if (act === 'prev') s.overviewStart = scheduleAddDays(scheduleOvStart(), -28);
+  else if (act === 'next') s.overviewStart = scheduleAddDays(scheduleOvStart(), 28);
+  else if (act === 'today') s.overviewStart = scheduleMondayOf(scheduleTodayVN());
+  else if (act !== 'retry') return;
+  if (act === 'retry' && !s.students.length) { renderScheduleOverview(); return; }
+  scheduleOvRenderToolbar();
+  scheduleOvReload();
+}
+
+// ── Sự kiện ──
+function scheduleOnEditChange(e) {
+  if (scheduleSaving || scheduleCopying) { if (e.target.matches('[data-sch-student]')) e.target.value = scheduleState.studentId || ''; return; }
+  if (e.target.matches('[data-sch-lower]')) { scheduleToggleLower(e.target.checked); return; }
+  if (e.target.tagName === 'SELECT' && e.target.dataset.f) { scheduleOnSelectChange(e.target); return; }
+  if (!e.target.matches('[data-sch-student]')) return;
+  var sel = e.target, prev = scheduleState.studentId || '';
+  if (!scheduleCanLeave()) { sel.value = prev; return; }
+  scheduleState.studentId = sel.value || null;
+  scheduleState.extraDays = { sat: false, sun: false };
+  scheduleReloadWeek().then(scheduleRenderToolbar);
+}
+
+function scheduleOnEditClick(e) {
+  var btn = e.target.closest('[data-sch-act]');
+  if (!btn || btn.disabled || scheduleSaving || scheduleCopying) return;
+  var act = btn.dataset.schAct, s = scheduleState;
+  if (act === 'save') { scheduleSaveWeek(); return; }
+  if (act === 'copy-prev') { scheduleCopyPreviousWeek(); return; }
+  if (act === 'import-csv') { scheduleImportCsv(); return; }
+  if (act === 'retry') {
+    if (!s.students.length) { renderScheduleEdit(); return; }
+    scheduleReloadWeek(); return;
+  }
+  if (act === 'toggle-sat' || act === 'toggle-sun') {
+    var key = act === 'toggle-sat' ? 'sat' : 'sun';
+    s.extraDays[key] = !s.extraDays[key];
+    scheduleRenderToolbar();
+    if (scheduleEditStatus === 'ready') scheduleRenderBody();
+    return;
+  }
+  var itemEl = btn.closest('[data-sch-item]');
+  if (act === 'item-add') { scheduleAddItem(btn.closest('[data-sch-day]').dataset.schDay); return; }
+  if (act === 'item-up' || act === 'item-down') { scheduleMoveItem(itemEl.dataset.schItem, act === 'item-up' ? -1 : 1); return; }
+  if (act === 'item-del') { scheduleDeleteItem(itemEl.dataset.schItem); return; }
+  if (act === 'link-preview') { scheduleLinkPreview(itemEl); return; }
+  if (!scheduleCanLeave()) return;
+  if (act === 'prev') s.weekStart = scheduleAddDays(s.weekStart, -7);
+  else if (act === 'next') s.weekStart = scheduleAddDays(s.weekStart, 7);
+  else if (act === 'today') s.weekStart = scheduleMondayOf(scheduleTodayVN());
+  else return;
+  s.extraDays = { sat: false, sun: false };
+  scheduleRenderToolbar();
+  scheduleReloadWeek();
+}

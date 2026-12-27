@@ -95,6 +95,10 @@
           <i class="ti ti-report"></i>
           <span>Kết quả thi</span>
         </button>
+        <button class="admin-nav-item" data-target="schedule">
+          <i class="ti ti-calendar-week"></i>
+          <span>Lịch học</span>
+        </button>
       </nav>
 
       <div class="admin-sidebar-footer">
@@ -505,6 +509,19 @@
 
         <section class="admin-section" id="section-results" data-section="results">
           <div id="results-fragment-mount"></div>
+        </section>
+
+        <section class="admin-section" id="section-schedule" data-section="schedule">
+          <div class="admin-subtabs">
+            <button type="button" class="admin-subtab-btn active" id="schedule-tab-edit-btn" data-schedule-tab="edit">Soạn lịch</button>
+            <button type="button" class="admin-subtab-btn" id="schedule-tab-overview-btn" data-schedule-tab="overview">Tổng quan</button>
+            <!-- L4 -->
+            <button type="button" class="admin-subtab-btn" id="schedule-tab-progress-btn" data-schedule-tab="progress" hidden>Theo dõi tiến độ</button>
+          </div>
+          <div id="schedule-tab-edit"></div>
+          <div id="schedule-tab-overview" hidden></div>
+          <!-- L4 -->
+          <div id="schedule-tab-progress" hidden></div>
         </section>
 
       </div>
@@ -1246,5 +1263,6 @@
   <script src="/admin/questions-import.js"></script>
   <script src="/admin/exams.js"></script>
   <script src="/admin/results.js"></script>
+  <script src="/admin/schedule.js"></script>
 </body>
 </html>

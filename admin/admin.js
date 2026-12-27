@@ -265,10 +265,14 @@ const ADMIN_SECTION_META = {
   students:  { title: 'Học viên',  sub: 'Danh sách học viên đã đăng ký' },
   questions: { title: 'Ngân hàng câu hỏi', sub: 'Quản lý câu hỏi cho các đề thi JLPT' },
   exams:     { title: 'Đề thi',            sub: 'Quản lý đề thi JLPT' },
-  results:   { title: 'Kết quả thi',       sub: 'Xem kết quả các lượt làm bài của học viên' }
+  results:   { title: 'Kết quả thi',       sub: 'Xem kết quả các lượt làm bài của học viên' },
+  schedule:  { title: 'Lịch học',          sub: 'Soạn lịch học theo tuần cho từng học viên' }
 };
 
 function switchAdminSection(sectionKey) {
+  // Cảnh báo thay đổi chưa lưu ở mục Lịch học (định nghĩa trong admin/schedule.js)
+  if (typeof scheduleCanLeave === 'function' && sectionKey !== 'schedule' && !scheduleCanLeave()) return;
+
   document.querySelectorAll('.admin-section').forEach(sec => {
     sec.classList.toggle('active', sec.dataset.section === sectionKey);
   });
@@ -301,6 +305,9 @@ function switchAdminSection(sectionKey) {
   } else if (sectionKey === 'results') {
     // Hàm này định nghĩa trong admin/results.js (nạp sau exams.js).
     if (typeof loadResultsSection === 'function') loadResultsSection();
+  } else if (sectionKey === 'schedule') {
+    // Hàm này định nghĩa trong admin/schedule.js (nạp sau results.js).
+    if (typeof loadScheduleSection === 'function') loadScheduleSection();
   }
 }
 
