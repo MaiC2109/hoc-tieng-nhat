@@ -6,7 +6,8 @@ var scheduleState = {
   weekStart: null, original: [], draft: [], daysOriginal: {}, daysDraft: {},
   extraDays: { sat: false, sun: false }, dirty: false,
   catalog: { level: null, vocabPairs: [], exams: [] }, overviewStart: null,
-  editingDays: {}   // { 'YYYY-MM-DD': true } — ngày đang ở chế độ sửa (còn lại: chế độ xem)
+  editingDays: {},  // { 'YYYY-MM-DD': true } — cả ngày (mọi mục + ghi chú) đang ở chế độ sửa
+  editingItems: {}  // { itemId: true } — chỉ mục đó đang ở chế độ sửa; còn lại: chế độ xem
 };
 
 var SCHEDULE_TABS = ['edit', 'overview', 'progress'];
@@ -221,6 +222,7 @@ async function scheduleReloadWeek() {
     scheduleState.daysDraft = scheduleClone(week.days);
     scheduleState.dirty = false;
     scheduleState.editingDays = {};
+    scheduleState.editingItems = {};
     await scheduleLoadMissingExamTitles(week.items);
     if (token !== scheduleLoadToken) return;
     scheduleEditStatus = 'ready';
@@ -386,6 +388,10 @@ function scheduleRefreshDirty() {
   if (lbl) lbl.hidden = !scheduleState.dirty;
   var btn = document.getElementById('sch-save-btn');
   if (btn) btn.disabled = !scheduleState.dirty || scheduleSaving || scheduleEditStatus !== 'ready';
+  document.querySelectorAll('[data-sch-day]').forEach(function (card) {
+    var b = card.querySelector('.sch-day-unsaved');
+    if (b) b.hidden = !scheduleDayChanged(card.dataset.schDay);
+  });
 }
 
 function scheduleLinkError(url) {
@@ -549,33 +555,39 @@ function scheduleItemViewHtml(it, idx) {
     link = '<div class="sch-item-link"><i class="ti ti-link"></i> <a href="' + escHtml(it.extra_link_url)
       + '" target="_blank" rel="noopener noreferrer">' + escHtml(it.extra_link_label || it.extra_link_url) + '</a></div>';
   }
-  return '<div class="sch-item sch-item-view"><span class="sch-item-num">Mục ' + (idx + 1) + '</span> '
-    + scheduleSkillTag(it.skill)
+  return '<div class="sch-item sch-item-view" data-sch-item-view="' + escHtml(it.id) + '">'
+    + '<div class="sch-item-head"><div class="sch-item-title"><span class="sch-item-num">Mục ' + (idx + 1) + '</span>' + scheduleSkillTag(it.skill) + '</div>'
+    + '<button type="button" class="btn btn-outline sch-day-btn" data-sch-act="item-edit"><i class="ti ti-pencil"></i> Sửa</button></div>'
     + '<div class="sch-item-target' + (it.target_type === 'none' ? ' is-none' : '') + '">' + escHtml(scheduleViewTarget(it)) + '</div>'
     + (ins ? '<div class="sch-item-ins">' + escHtml(ins) + '</div>' : '') + link
     + '<div class="sch-item-warns">' + scheduleWarnsHtml(it) + '</div></div>';
 }
 
+function scheduleDayEditing(date) {
+  var s = scheduleState;
+  return !!s.editingDays[date] || scheduleDayItems(date).some(function (it) { return s.editingItems[it.id]; });
+}
+
 function scheduleDayInner(date) {
-  var s = scheduleState, items = scheduleDayItems(date), editing = !!s.editingDays[date];
+  var s = scheduleState, items = scheduleDayItems(date), allEdit = !!s.editingDays[date];
+  var editing = scheduleDayEditing(date), changed = scheduleDayChanged(date);
   var note = (s.daysDraft[date] && s.daysDraft[date].note) || '';
   var head = '<div class="sch-day-head"><span>' + SCHEDULE_DAY_NAMES[scheduleDayIndex(date)] + ' ' + scheduleDM(date) + '</span>'
-    + (!editing && scheduleDayChanged(date) ? '<span class="sch-day-unsaved">● Chưa lưu</span>' : '')
-    + (editing
-      ? '<button type="button" class="btn btn-outline sch-day-btn" data-sch-act="day-done">Xong</button>'
-      : '<button type="button" class="btn btn-outline sch-day-btn" data-sch-act="day-edit"><i class="ti ti-pencil"></i> Sửa</button>')
+    + '<span class="sch-day-unsaved"' + (changed ? '' : ' hidden') + '>● Chưa lưu</span></div>';
+  var actions = '<div class="sch-day-actions">'
+    + (editing || changed
+      ? '<button type="button" class="btn btn-primary sch-day-btn" data-sch-act="day-save">Lưu</button>'
+        + '<button type="button" class="btn btn-outline sch-day-btn" data-sch-act="day-cancel">Hủy</button>' : '')
+    + (allEdit ? '' : '<button type="button" class="btn btn-outline sch-day-btn" data-sch-act="day-edit"><i class="ti ti-pencil"></i> Sửa cả ngày</button>')
     + '</div>';
   var addBtn = '<button type="button" class="btn btn-outline sch-add-btn" data-sch-act="item-add">+ Thêm mục</button>';
-  if (editing) {
-    return head
-      + '<textarea class="admin-select sch-textarea" data-sch-note rows="2" placeholder="Ghi chú ngày (tùy chọn)">' + escHtml(note) + '</textarea>'
-      + (items.length ? items.map(function (it, i) { return scheduleItemFormHtml(it, i, items.length); }).join('')
-                      : '<div class="sch-day-empty">Chưa có mục</div>')
-      + addBtn;
-  }
-  return head
-    + (note.trim() ? '<div class="sch-day-note">📝 ' + escHtml(note) + '</div>' : '')
-    + (items.length ? items.map(scheduleItemViewHtml).join('') : '<div class="sch-day-empty">Chưa có mục</div>')
+  var noteHtml = allEdit
+    ? '<textarea class="admin-select sch-textarea" data-sch-note rows="2" placeholder="Ghi chú ngày (tùy chọn)">' + escHtml(note) + '</textarea>'
+    : (note.trim() ? '<div class="sch-day-note">📝 ' + escHtml(note) + '</div>' : '');
+  return head + actions + noteHtml
+    + (items.length ? items.map(function (it, i) {
+        return (allEdit || s.editingItems[it.id]) ? scheduleItemFormHtml(it, i, items.length) : scheduleItemViewHtml(it, i);
+      }).join('') : '<div class="sch-day-empty">Chưa có mục</div>')
     + addBtn;
 }
 
@@ -593,9 +605,10 @@ function scheduleAfterChange(date) {
 
 function scheduleAddItem(date) {
   var s = scheduleState, items = scheduleDayItems(date);
-  s.editingDays[date] = true;
+  var newId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid();
+  s.editingItems[newId] = true;
   s.draft.push({
-    id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid(),
+    id: newId,
     user_id: s.studentId, plan_date: date,
     sort_order: items.length ? items[items.length - 1].sort_order + 1 : 0,
     skill: 'vocab', target_type: 'none', target_unit: null, target_part: null, target_exam_id: null,
@@ -621,6 +634,7 @@ function scheduleMoveItem(id, dir) {
 function scheduleDeleteItem(id) {
   var it = scheduleFindItem(id); if (!it) return;
   if (!confirm('Xóa mục này? Nếu học viên đã tick mục này thì tiến độ của mục cũng bị xóa theo.')) return;
+  delete scheduleState.editingItems[id];
   scheduleState.draft = scheduleState.draft.filter(function (x) { return x.id !== id; });
   scheduleDayItems(it.plan_date).forEach(function (x, k) { x.sort_order = k; });
   scheduleAfterChange(it.plan_date);
@@ -715,10 +729,11 @@ function scheduleShowMsg(kind, lines, autoHideMs) {
 }
 
 // Trả về danh sách lỗi chặn lưu (rỗng = hợp lệ).
-function scheduleValidateDraft() {
+function scheduleValidateDraft(dates) {
   var errors = [];
   for (var i = 0; i < 7; i++) {
     var date = scheduleAddDays(scheduleState.weekStart, i);
+    if (dates && dates.indexOf(date) === -1) continue;
     scheduleDayItems(date).forEach(function (it, k) {
       var where = SCHEDULE_DAY_NAMES[scheduleDayIndex(date)] + ' ' + scheduleDM(date) + ' · mục ' + (k + 1)
         + ' (' + (SCHEDULE_SKILL_LABELS[it.skill] || it.skill) + '): ';
@@ -751,31 +766,42 @@ function scheduleSetSaving(on) {
   scheduleRefreshDirty();
 }
 
-async function scheduleSaveWeek() {
-  var s = scheduleState;
-  if (scheduleSaving || !s.dirty || !s.studentId) return;
-  var errors = scheduleValidateDraft();
+// Lưu cả tuần (dates = null) hoặc chỉ một số ngày (dates = ['YYYY-MM-DD', ...]).
+async function scheduleSaveScope(dates) {
+  var s = scheduleState, isWeek = !dates;
+  if (scheduleSaving || !s.studentId) return;
+  if (isWeek && !s.dirty) return;
+  function inScope(d) { return isWeek || dates.indexOf(d) !== -1; }
+  var errors = scheduleValidateDraft(dates);
   if (errors.length) { scheduleShowMsg('error', ['Chưa lưu được, cần sửa:'].concat(errors)); return; }
   scheduleShowMsg('', []);
 
   var userId = s.studentId;
-  var origById = {}, draftIds = {};
-  s.original.forEach(function (it) { origById[it.id] = it; });
-  var toUpsert = [];
-  s.draft.forEach(function (it) {
+  var origScoped = s.original.filter(function (it) { return inScope(it.plan_date); });
+  var draftScoped = s.draft.filter(function (it) { return inScope(it.plan_date); });
+  var origById = {}, draftIds = {}, toUpsert = [];
+  origScoped.forEach(function (it) { origById[it.id] = it; });
+  draftScoped.forEach(function (it) {
     draftIds[it.id] = true;
     if (!origById[it.id] || schNormItem(origById[it.id]) !== schNormItem(it)) toUpsert.push(scheduleRowForDb(it, userId));
   });
-  var toDelete = s.original.filter(function (it) { return !draftIds[it.id]; }).map(function (it) { return it.id; });
+  var toDelete = origScoped.filter(function (it) { return !draftIds[it.id]; }).map(function (it) { return it.id; });
 
   // Ghi chú: các ngày có ghi chú khác bản gốc (so sau khi trim); trống + chưa có dòng → bỏ qua.
-  var dayRows = [], dates = {};
-  Object.keys(s.daysOriginal).concat(Object.keys(s.daysDraft)).forEach(function (d) { dates[d] = true; });
-  Object.keys(dates).sort().forEach(function (d) {
+  var dayRows = [], seen = {};
+  Object.keys(s.daysOriginal).concat(Object.keys(s.daysDraft)).forEach(function (d) { if (inScope(d)) seen[d] = true; });
+  Object.keys(seen).sort().forEach(function (d) {
     var o = ((s.daysOriginal[d] && s.daysOriginal[d].note) || '').trim();
     var n = ((s.daysDraft[d] && s.daysDraft[d].note) || '').trim();
     if (o !== n) dayRows.push({ user_id: userId, plan_date: d, note: n === '' ? null : n });
   });
+
+  // Lưu 1 ngày mà không có gì thay đổi: chỉ thoát chế độ sửa.
+  if (!isWeek && !toUpsert.length && !toDelete.length && !dayRows.length) {
+    dates.forEach(scheduleLeaveDayEdit);
+    scheduleAfterChange(dates[0]);
+    return;
+  }
 
   scheduleSetSaving(true);
   var done = [], todo = [];
@@ -803,23 +829,59 @@ async function scheduleSaveWeek() {
       done.push('lưu ghi chú'); todo = todo.filter(function (x) { return x !== 'lưu ghi chú'; });
     }
   } catch (err) {
-    console.error('Lỗi lưu tuần:', err);
+    console.error('Lỗi lưu:', err);
     scheduleSetSaving(false);
     scheduleShowMsg('error', [
       'Lỗi khi ' + stage + ': ' + ((err && err.message) || 'không rõ nguyên nhân'),
       'Đã làm: ' + (done.length ? done.join(', ') : 'chưa có gì') + '. Chưa làm: ' + todo.join(', ') + '.',
-      'Bản nháp được giữ nguyên, bấm "Lưu tuần" để thử lại.'
+      'Bản nháp được giữ nguyên, bấm "' + (isWeek ? 'Lưu tuần' : 'Lưu') + '" để thử lại.'
     ]);
     return;
   }
 
-  // Ghi xong: tải lại từ DB cho original/draft khớp DB.
+  if (!isWeek) {
+    // Đồng bộ original/draft của ngày vừa lưu bằng đúng các dòng đã ghi; các ngày khác giữ nguyên.
+    dates.forEach(function (d) {
+      var rows = draftScoped.filter(function (it) { return it.plan_date === d; }).map(function (it) { return scheduleRowForDb(it, userId); });
+      s.original = s.original.filter(function (it) { return it.plan_date !== d; }).concat(scheduleClone(rows));
+      s.draft = s.draft.filter(function (it) { return it.plan_date !== d; }).concat(scheduleClone(rows));
+      var note = ((s.daysDraft[d] && s.daysDraft[d].note) || '').trim();
+      if (note) { s.daysOriginal[d] = { note: note }; s.daysDraft[d] = { note: note }; }
+      else { delete s.daysOriginal[d]; delete s.daysDraft[d]; }
+      scheduleLeaveDayEdit(d);
+    });
+    scheduleSetSaving(false);
+    scheduleAfterChange(dates[0]);
+    scheduleShowMsg('ok', ['Đã lưu ' + SCHEDULE_DAY_NAMES[scheduleDayIndex(dates[0])] + ' ' + scheduleDM(dates[0])], 4000);
+    return;
+  }
+
+  // Lưu tuần: tải lại từ DB cho original/draft khớp DB.
   s.dirty = false;
   scheduleSaving = false;
   await scheduleReloadWeek();
   scheduleSetSaving(false);
   if (scheduleEditStatus === 'ready') scheduleShowMsg('ok', ['Đã lưu tuần'], 4000);
   else scheduleShowMsg('ok', ['Đã lưu tuần, nhưng chưa tải lại được dữ liệu mới. Bấm "Thử lại".']);
+}
+function scheduleSaveWeek() { return scheduleSaveScope(null); }
+
+// Thoát chế độ sửa của một ngày (không đổi dữ liệu).
+function scheduleLeaveDayEdit(date) {
+  var s = scheduleState;
+  delete s.editingDays[date];
+  scheduleDayItems(date).forEach(function (it) { delete s.editingItems[it.id]; });
+}
+
+// Hủy: bỏ thay đổi của riêng một ngày, quay lại bản đã lưu.
+function scheduleDiscardDay(date) {
+  var s = scheduleState;
+  if (scheduleDayChanged(date) && !confirm('Bỏ thay đổi của ngày này và quay lại bản đã lưu?')) return;
+  scheduleLeaveDayEdit(date);
+  s.draft = s.draft.filter(function (it) { return it.plan_date !== date; })
+    .concat(scheduleClone(s.original.filter(function (it) { return it.plan_date === date; })));
+  if (s.daysOriginal[date]) s.daysDraft[date] = scheduleClone(s.daysOriginal[date]); else delete s.daysDraft[date];
+  scheduleAfterChange(date);
 }
 
 // ── Sao chép tuần trước (chỉ vào bản nháp) ──
@@ -1561,10 +1623,13 @@ function scheduleOnEditClick(e) {
     return;
   }
   var itemEl = btn.closest('[data-sch-item]');
-  if (act === 'day-edit' || act === 'day-done') {
-    var dd = btn.closest('[data-sch-day]').dataset.schDay;
-    if (act === 'day-edit') scheduleState.editingDays[dd] = true; else delete scheduleState.editingDays[dd];
-    scheduleRerenderDay(dd);
+  if (act === 'day-edit') { var de = btn.closest('[data-sch-day]').dataset.schDay; scheduleState.editingDays[de] = true; scheduleRerenderDay(de); return; }
+  if (act === 'day-save') { scheduleSaveScope([btn.closest('[data-sch-day]').dataset.schDay]); return; }
+  if (act === 'day-cancel') { scheduleDiscardDay(btn.closest('[data-sch-day]').dataset.schDay); return; }
+  if (act === 'item-edit') {
+    var iv = btn.closest('[data-sch-item-view]');
+    scheduleState.editingItems[iv.dataset.schItemView] = true;
+    scheduleRerenderDay(btn.closest('[data-sch-day]').dataset.schDay);
     return;
   }
   if (act === 'item-add') { scheduleAddItem(btn.closest('[data-sch-day]').dataset.schDay); return; }

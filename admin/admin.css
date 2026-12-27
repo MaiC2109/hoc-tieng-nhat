@@ -1372,3 +1372,7 @@ body {
 .sch-skill-reading   { background: #ece6f5; color: #5b3f8c; }
 .sch-skill-other     { background: #edeae3; color: #3a3f52; }
 .sch-item-title { display: flex; align-items: center; gap: 8px; }
+.sch-day-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.sch-day-actions:empty { display: none; }
+.sch-day-btn.btn-primary { color: #fff; }
+.sch-item-view .sch-item-head { margin-bottom: 4px; }
