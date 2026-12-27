@@ -445,6 +445,14 @@ function scheduleWarnsHtml(it) {
     + w.yellow.map(function (m) { return '<div class="sch-warn">' + escHtml(m) + '</div>'; }).join('');
 }
 
+// Class màu theo kỹ năng (mỗi kỹ năng 1 màu, định nghĩa trong admin.css: .sch-skill-<mã>).
+function scheduleSkillClass(code) {
+  return 'sch-skill sch-skill-' + (SCH_SKILLS.indexOf(code) === -1 ? 'other' : code);
+}
+function scheduleSkillTag(code) {
+  return '<span class="' + scheduleSkillClass(code) + '">' + escHtml(SCHEDULE_SKILL_LABELS[code] || code || '') + '</span>';
+}
+
 function scheduleOpt(value, label, selected, disabled) {
   return '<option value="' + escHtml(value) + '"' + (selected ? ' selected' : '') + (disabled ? ' disabled' : '') + '>' + escHtml(label) + '</option>';
 }
@@ -493,7 +501,7 @@ function scheduleItemFormHtml(it, idx, count) {
     + scheduleOpt('exam', 'Đề thi', tt === 'exam');
   var urlBad = !!scheduleLinkError(it.extra_link_url);
   return '<div class="sch-item" data-sch-item="' + escHtml(it.id) + '">'
-    + '<div class="sch-item-head"><span class="sch-item-num">Mục ' + (idx + 1) + '</span>'
+    + '<div class="sch-item-head"><div class="sch-item-title"><span class="sch-item-num">Mục ' + (idx + 1) + '</span>' + scheduleSkillTag(it.skill) + '</div>'
     + '<div class="admin-row-actions">'
     + '<button type="button" class="admin-row-action-btn" data-sch-act="item-up" title="Lên"' + (idx === 0 ? ' disabled' : '') + '>▲</button>'
     + '<button type="button" class="admin-row-action-btn" data-sch-act="item-down" title="Xuống"' + (idx === count - 1 ? ' disabled' : '') + '>▼</button>'
@@ -542,7 +550,7 @@ function scheduleItemViewHtml(it, idx) {
       + '" target="_blank" rel="noopener noreferrer">' + escHtml(it.extra_link_label || it.extra_link_url) + '</a></div>';
   }
   return '<div class="sch-item sch-item-view"><span class="sch-item-num">Mục ' + (idx + 1) + '</span> '
-    + '<span class="question-picker-tag">' + escHtml(SCHEDULE_SKILL_LABELS[it.skill] || it.skill) + '</span>'
+    + scheduleSkillTag(it.skill)
     + '<div class="sch-item-target' + (it.target_type === 'none' ? ' is-none' : '') + '">' + escHtml(scheduleViewTarget(it)) + '</div>'
     + (ins ? '<div class="sch-item-ins">' + escHtml(ins) + '</div>' : '') + link
     + '<div class="sch-item-warns">' + scheduleWarnsHtml(it) + '</div></div>';
@@ -1091,7 +1099,7 @@ function scheduleShowImportPreview(fileName, v, dates, existing, studentId) {
     modal.querySelector('#sch-imp-rows').innerHTML = p.rows.map(function (r) {
       var status = !r.ex ? 'Mới' : ('Đã có ' + r.ex.count + ' mục' + (r.skipped ? ' — sẽ bỏ qua' : ' — thêm vào cuối'));
       return '<tr' + (r.skipped ? ' style="opacity:.5"' : '') + '><td>' + escHtml(schDateLabel(r.date)) + '</td><td>'
-        + r.skills.map(function (c) { return '<span class="question-picker-tag">' + escHtml(SCHEDULE_SKILL_LABELS[c]) + '</span> '; }).join('')
+        + r.skills.map(function (c) { return scheduleSkillTag(c) + ' '; }).join('')
         + '</td><td>' + escHtml(status) + '</td></tr>';
     }).join('');
     modal.querySelector('#sch-imp-summary').textContent = 'Sẽ tạo ' + p.items + ' mục cho ' + p.days + ' ngày.';
@@ -1288,7 +1296,7 @@ function scheduleOvRenderBody() {
         + '<div class="sch-ov-date">' + scheduleDM(date)
         + (note ? ' <span title="' + escHtml(note.length > 120 ? note.slice(0, 120) + '…' : note) + '">📝</span>' : '') + '</div>'
         + (items.length ? items.map(function (it) {
-            return '<span class="question-picker-tag sch-chip" title="' + escHtml(scheduleChipTitle(it)) + '">' + escHtml(scheduleChipLabel(it)) + '</span>';
+            return '<span class="' + scheduleSkillClass(it.skill) + ' sch-chip" title="' + escHtml(scheduleChipTitle(it)) + '">' + escHtml(scheduleChipLabel(it)) + '</span>';
           }).join('') : '<div class="sch-ov-none">Chưa có mục</div>')
         + '</div>';
     }
