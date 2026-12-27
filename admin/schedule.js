@@ -286,6 +286,8 @@ function scheduleRenderToolbar() {
   if (!el) return;
   var s = scheduleState;
   var opts = scheduleStudentOptions();
+  var curSt = scheduleCurrentStudent();
+  var cohortLevel = curSt && isValidJlptLevel(curSt.jlpt_level) ? normalizeJlptLevel(curSt.jlpt_level) : null;
   var sat = scheduleAddDays(s.weekStart || scheduleMondayOf(scheduleTodayVN()), 5);
   var sun = scheduleAddDays(s.weekStart || scheduleMondayOf(scheduleTodayVN()), 6);
   function dayBtn(key, date, label) {
@@ -306,6 +308,7 @@ function scheduleRenderToolbar() {
     + '<div class="admin-toolbar-actions">'
     + '<button type="button" class="btn btn-outline" id="sch-copy-btn" data-sch-act="copy-prev"' + (scheduleEditStatus === 'ready' && !scheduleSaving && !scheduleCopying ? '' : ' disabled') + '>Sao chép tuần trước</button>'
     + '<button type="button" class="btn btn-outline" id="sch-import-btn" data-sch-act="import-csv"' + (scheduleEditStatus === 'ready' && !scheduleSaving && !scheduleCopying ? '' : ' disabled') + '>Import CSV</button>'
+    + (cohortLevel ? '<button type="button" class="btn btn-outline" id="sch-cohort-btn" data-sch-act="apply-cohort"' + (scheduleEditStatus === 'ready' && !scheduleSaving && !scheduleCopying ? '' : ' disabled') + '>Áp dụng cho cả nhóm ' + escHtml(cohortLevel) + '</button>' : '')
     + '<span class="sch-dirty-label" id="sch-dirty-label"' + (s.dirty ? '' : ' hidden') + '>● Chưa lưu</span>'
     + '<button type="button" class="btn btn-primary" id="sch-save-btn" data-sch-act="save"' + (s.dirty && !scheduleSaving && scheduleEditStatus === 'ready' ? '' : ' disabled') + '>' + (scheduleSaving ? 'Đang lưu...' : 'Lưu tuần') + '</button>'
     + '</div></div>';
@@ -1011,14 +1014,14 @@ function scheduleCloseImportModal() {
   if (o) o.remove(); if (m) m.remove();
 }
 
-function scheduleOpenImportModal(innerHtml) {
+function scheduleOpenImportModal(innerHtml, title) {
   scheduleCloseImportModal();
   var o = document.createElement('div');
   o.className = 'admin-overlay'; o.id = 'sch-import-overlay';
   var m = document.createElement('div');
   m.className = 'admin-slide-panel admin-modal-centered admin-slide-panel-wide'; m.id = 'sch-import-modal';
   m.setAttribute('role', 'dialog');
-  m.innerHTML = '<div class="admin-slide-panel-header"><h3>Import khung lịch từ CSV</h3>'
+  m.innerHTML = '<div class="admin-slide-panel-header"><h3>' + escHtml(title || 'Import khung lịch từ CSV') + '</h3>'
     + '<button type="button" class="admin-slide-close-btn" data-sch-imp="cancel" aria-label="Đóng"><i class="ti ti-x"></i></button></div>'
     + '<div class="admin-slide-panel-body">' + innerHtml + '</div>';
   document.body.appendChild(o); document.body.appendChild(m);
@@ -1328,6 +1331,195 @@ function scheduleOvOnClick(e) {
   scheduleOvReload();
 }
 
+// ============================================================
+//  ÁP DỤNG TUẦN CHO CẢ NHÓM CÙNG CẤP ĐỘ (hướng B)
+//  Nhân bản tuần ĐÃ LƯU của học viên đang chọn thành các bản RIÊNG cho từng học viên
+//  cùng cấp. Chỉ thêm, không bao giờ xóa/sửa mục cũ. Không có "lịch chung" trong DB.
+//
+//  Chừa chỗ cho hướng 2 (lịch chung theo cấp độ): toàn bộ logic nhóm nằm trong khối này,
+//  tách thành 3 phần độc lập — (1) chọn đối tượng: scheduleCohortStudents(),
+//  (2) tính dòng cần ghi: scheduleCohortBuildRows() (hàm thuần, không đụng DOM/DB),
+//  (3) giao diện + ghi: scheduleOpenCohortModal(). Khi có lịch chung, thay (2)+(3) bằng
+//  "ghi 1 dòng lịch chung theo cấp độ"; (1) và form soạn mục dùng lại nguyên.
+// ============================================================
+var SCH_COHORT_CHUNK = 400; // số dòng mục tối đa mỗi request upsert
+
+// (1) Các học viên khác cùng cấp độ với học viên nguồn (học viên chưa có cấp độ không thuộc nhóm nào).
+function scheduleCohortStudents(sourceId) {
+  var src = scheduleState.students.find(function (x) { return x.id === sourceId; });
+  if (!src || !isValidJlptLevel(src.jlpt_level)) return [];
+  var lv = normalizeJlptLevel(src.jlpt_level);
+  return scheduleState.students.filter(function (x) {
+    return x.id !== sourceId && isValidJlptLevel(x.jlpt_level) && normalizeJlptLevel(x.jlpt_level) === lv;
+  });
+}
+
+// Tải toàn bộ (phân trang) một truy vấn REST.
+async function scheduleRestAll(path) {
+  var out = [], off = 0, page = 1000;
+  for (;;) {
+    var rows = await scheduleRest(path + '&limit=' + page + '&offset=' + off);
+    out = out.concat(rows);
+    if (rows.length < page) return out;
+    off += page;
+  }
+}
+
+// Mục + ghi chú đã có của các học viên đích trong tuần: { uid: { items:{date:{count,maxSort}}, notes:{date:true}, total } }
+async function scheduleCohortExisting(ids, from, to) {
+  var q = '&user_id=in.(' + ids.map(encodeURIComponent).join(',') + ')&plan_date=gte.' + from + '&plan_date=lte.' + to;
+  var res = await Promise.all([
+    scheduleRestAll('study_plan_items?select=user_id,plan_date,sort_order&order=user_id.asc,plan_date.asc,sort_order.asc' + q),
+    scheduleRestAll('study_plan_days?select=user_id,plan_date,note&order=user_id.asc,plan_date.asc' + q)
+  ]);
+  var map = {};
+  ids.forEach(function (id) { map[id] = { items: {}, notes: {}, total: 0 }; });
+  res[0].forEach(function (r) {
+    var m = map[r.user_id]; if (!m) return;
+    var e = m.items[r.plan_date] = m.items[r.plan_date] || { count: 0, maxSort: -1 };
+    e.count++; m.total++; if (r.sort_order > e.maxSort) e.maxSort = r.sort_order;
+  });
+  res[1].forEach(function (r) { var m = map[r.user_id]; if (m && (r.note || '').trim()) m.notes[r.plan_date] = true; });
+  return map;
+}
+
+// (2) Hàm thuần: dòng cần ghi cho MỘT học viên đích. mode: 'skip' | 'append'.
+// Trả về { skipped, items:[], days:[] }. newId: hàm tạo id (để test/giữ id ổn định khi thử lại).
+function scheduleCohortBuildRows(sourceItems, sourceDays, targetId, existing, mode, newId) {
+  if (mode === 'skip' && existing.total > 0) return { skipped: true, items: [], days: [] };
+  var items = [], days = [], perDate = {};
+  sourceItems.slice().sort(function (a, b) {
+    return a.plan_date < b.plan_date ? -1 : a.plan_date > b.plan_date ? 1 : a.sort_order - b.sort_order;
+  }).forEach(function (it) {
+    var d = it.plan_date, ex = existing.items[d];
+    var k = perDate[d] = (d in perDate) ? perDate[d] + 1 : 0;
+    var base = (mode === 'append' && ex) ? ex.maxSort + 1 : 0;
+    items.push({
+      id: newId(), user_id: targetId, plan_date: d, sort_order: base + k, skill: it.skill, target_type: it.target_type,
+      target_unit: it.target_unit || null, target_part: it.target_part || null, target_exam_id: it.target_exam_id || null,
+      instruction: it.instruction || null, extra_link_url: it.extra_link_url || null, extra_link_label: it.extra_link_label || null
+    });
+  });
+  Object.keys(sourceDays).sort().forEach(function (d) {
+    var note = (sourceDays[d].note || '').trim();
+    if (note && !existing.notes[d]) days.push({ user_id: targetId, plan_date: d, note: note });
+  });
+  return { skipped: false, items: items, days: days };
+}
+
+// (3) Giao diện xem trước + ghi.
+async function scheduleApplyToCohort() {
+  var s = scheduleState;
+  if (scheduleSaving || scheduleCopying || scheduleEditStatus !== 'ready' || !s.studentId) return;
+  if (s.dirty) { scheduleShowMsg('error', ['Tuần này có thay đổi chưa lưu. Hãy bấm "Lưu tuần" trước khi áp dụng cho cả nhóm.']); return; }
+  var src = scheduleCurrentStudent(), level = src && isValidJlptLevel(src.jlpt_level) ? normalizeJlptLevel(src.jlpt_level) : null;
+  if (!level) { scheduleShowMsg('error', ['Học viên này chưa có cấp độ nên không có nhóm để áp dụng.']); return; }
+  var sourceItems = scheduleClone(s.original), sourceDays = scheduleClone(s.daysOriginal);
+  if (!sourceItems.length) { scheduleShowMsg('error', ['Tuần này chưa có mục nào đã lưu để áp dụng.']); return; }
+  var targets = scheduleCohortStudents(s.studentId);
+  if (!targets.length) { scheduleShowMsg('error', ['Không có học viên ' + level + ' nào khác trong danh sách.']); return; }
+  scheduleShowMsg('', []);
+
+  var weekStart = s.weekStart, weekEnd = scheduleAddDays(weekStart, 6), sourceId = s.studentId, existing;
+  try { existing = await scheduleCohortExisting(targets.map(function (t) { return t.id; }), weekStart, weekEnd); }
+  catch (err) {
+    console.error(err);
+    scheduleShowMsg('error', ['Không kiểm tra được lịch hiện có của nhóm: ' + ((err && err.message) || 'lỗi không rõ')]);
+    return;
+  }
+  if (s.studentId !== sourceId || s.weekStart !== weekStart) return;
+
+  var st = { mode: 'skip', busy: false, selected: {}, cacheKey: '', cache: null };
+  targets.forEach(function (t) { st.selected[t.id] = true; });
+  var anyExisting = targets.some(function (t) { return existing[t.id].total > 0; });
+  var html = '<p class="admin-hint">Nhân bản tuần <strong>' + escHtml(scheduleWeekLabel(weekStart)) + '</strong> của <strong>'
+    + escHtml(src.full_name || src.email || '') + '</strong> (' + sourceItems.length + ' mục) cho các học viên ' + escHtml(level)
+    + '. Mỗi học viên nhận một bản riêng; sau đó sửa riêng từng người nếu cần.</p>';
+  if (anyExisting) {
+    html += '<div class="admin-form-group"><label>Học viên đã có mục trong tuần này:</label>'
+      + '<label class="sch-check"><input type="radio" name="sch-co-mode" value="skip" checked> Bỏ qua học viên đó (mặc định)</label>'
+      + '<label class="sch-check"><input type="radio" name="sch-co-mode" value="append"> Thêm vào cuối ngày</label></div>';
+  }
+  html += '<div class="admin-table-scroll"><table class="admin-vocab-table"><thead><tr><th><input type="checkbox" id="sch-co-all" checked></th><th>Học viên</th><th>Trạng thái</th></tr></thead><tbody id="sch-co-rows"></tbody></table></div>'
+    + '<p class="admin-hint">Mục đã có không bao giờ bị xóa hay sửa.</p><p class="admin-hint" id="sch-co-summary"></p>'
+    + '<div class="sch-warn is-red" id="sch-co-err" hidden></div>'
+    + '<div class="admin-form-actions"><button type="button" class="btn btn-outline" data-sch-imp="cancel">Hủy</button>'
+    + '<button type="button" class="btn btn-primary" id="sch-co-go" data-sch-imp="go">Áp dụng</button></div>';
+  var modal = scheduleOpenImportModal(html, 'Áp dụng tuần cho cả nhóm ' + level);
+
+  function chosen() { return targets.filter(function (t) { return st.selected[t.id]; }); }
+  function newId() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : scheduleFallbackUuid(); }
+  // Id được giữ ổn định khi thử lại cùng lựa chọn → ghi lại là idempotent (không nhân đôi mục).
+  function plan() {
+    var key = st.mode + '|' + chosen().map(function (t) { return t.id; }).join(',');
+    if (st.cacheKey !== key) {
+      st.cacheKey = key;
+      st.cache = chosen().map(function (t) {
+        return { t: t, r: scheduleCohortBuildRows(sourceItems, sourceDays, t.id, existing[t.id], st.mode, newId) };
+      });
+    }
+    return st.cache;
+  }
+  function paint() {
+    modal.querySelector('#sch-co-rows').innerHTML = targets.map(function (t) {
+      var ex = existing[t.id], status = ex.total ? 'Đã có ' + ex.total + ' mục' + (st.mode === 'skip' ? ' — sẽ bỏ qua' : ' — thêm vào cuối') : 'Chưa có mục';
+      return '<tr><td><input type="checkbox" data-sch-co-id="' + escHtml(t.id) + '"' + (st.selected[t.id] ? ' checked' : '') + '></td><td>'
+        + escHtml((t.full_name || '(chưa có tên)') + ' (' + (t.email || '') + ')') + '</td><td>' + escHtml(status) + '</td></tr>';
+    }).join('');
+    var p = plan(), items = 0, studs = 0;
+    p.forEach(function (x) { if (!x.r.skipped) { studs++; items += x.r.items.length; } });
+    modal.querySelector('#sch-co-summary').textContent = 'Sẽ tạo ' + items + ' mục cho ' + studs + ' học viên'
+      + (p.length - studs ? ' (bỏ qua ' + (p.length - studs) + ' học viên đã có mục)' : '') + '.';
+    modal.querySelector('#sch-co-go').disabled = st.busy || items === 0;
+    modal.querySelector('#sch-co-all').checked = chosen().length === targets.length;
+  }
+  paint();
+  modal.addEventListener('change', function (e) {
+    if (st.busy) return;
+    if (e.target.name === 'sch-co-mode') st.mode = e.target.value;
+    else if (e.target.id === 'sch-co-all') targets.forEach(function (t) { st.selected[t.id] = e.target.checked; });
+    else if (e.target.dataset.schCoId) st.selected[e.target.dataset.schCoId] = e.target.checked;
+    else return;
+    paint();
+  });
+  modal.addEventListener('click', async function (e) {
+    var b = e.target.closest('[data-sch-imp]');
+    if (!b || st.busy) return;
+    if (b.dataset.schImp === 'cancel') { scheduleCloseImportModal(); return; }
+    if (b.dataset.schImp !== 'go') return;
+    var p = plan(), itemRows = [], dayRows = [], studs = 0;
+    p.forEach(function (x) { if (!x.r.skipped) { studs++; itemRows = itemRows.concat(x.r.items); dayRows = dayRows.concat(x.r.days); } });
+    if (!itemRows.length) return;
+    if (!confirm('Tạo ' + itemRows.length + ' mục cho ' + studs + ' học viên ' + level + '?')) return;
+    st.busy = true; scheduleSaving = true; paint();
+    var errBox = modal.querySelector('#sch-co-err'); errBox.hidden = true;
+    var written = 0;
+    try {
+      for (var i = 0; i < itemRows.length; i += SCH_COHORT_CHUNK) {
+        var chunk = itemRows.slice(i, i + SCH_COHORT_CHUNK);
+        var r = await supabaseClient.from('study_plan_items').upsert(chunk, { onConflict: 'id' });
+        if (r.error) throw r.error;
+        written += chunk.length;
+      }
+      if (dayRows.length) {
+        var r2 = await supabaseClient.from('study_plan_days').upsert(dayRows, { onConflict: 'user_id,plan_date' });
+        if (r2.error) throw r2.error;
+      }
+    } catch (err) {
+      console.error('Lỗi áp dụng cho nhóm:', err);
+      st.busy = false; scheduleSaving = false; paint();
+      errBox.textContent = 'Lỗi: ' + ((err && err.message) || 'không rõ') + '. Đã ghi ' + written + '/' + itemRows.length
+        + ' mục. Bấm "Áp dụng" để thử lại (không bị nhân đôi mục).';
+      errBox.hidden = false;
+      return;
+    }
+    scheduleSaving = false;
+    scheduleCloseImportModal();
+    scheduleRenderToolbar();
+    scheduleShowMsg('ok', ['Đã tạo ' + itemRows.length + ' mục cho ' + studs + ' học viên ' + level], 8000);
+  });
+}
+
 // ── Sự kiện ──
 function scheduleOnEditChange(e) {
   if (scheduleSaving || scheduleCopying) { if (e.target.matches('[data-sch-student]')) e.target.value = scheduleState.studentId || ''; return; }
@@ -1348,6 +1540,7 @@ function scheduleOnEditClick(e) {
   if (act === 'save') { scheduleSaveWeek(); return; }
   if (act === 'copy-prev') { scheduleCopyPreviousWeek(); return; }
   if (act === 'import-csv') { scheduleImportCsv(); return; }
+  if (act === 'apply-cohort') { scheduleApplyToCohort(); return; }
   if (act === 'retry') {
     if (!s.students.length) { renderScheduleEdit(); return; }
     scheduleReloadWeek(); return;
