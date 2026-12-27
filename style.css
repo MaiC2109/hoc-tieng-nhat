@@ -2196,3 +2196,39 @@ body {
   .exam-result-seg-btn { min-height: 36px; }
 }
 */
+
+/* ============================================================
+   LỊCH HỌC — Thông báo điều hướng (#nav-notice, showNavNotice() trong lichhoc-nav.js)
+   z-index 10100: cao hơn lightbox ảnh (.img-lightbox 10000) và loading-overlay (9999).
+   pointer-events:none để không chặn thao tác bên dưới; bottom 24px + max-width
+   giữ thông báo gọn ở góc dưới giữa, không che nút chính ở nội dung.
+   ============================================================ */
+.nav-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate(-50%, 12px);
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 10px 18px;
+  background: var(--ink);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: center;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+  z-index: 10100;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--transition), transform var(--transition), visibility 0s linear 200ms;
+}
+
+.nav-notice.nav-notice-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition: opacity var(--transition), transform var(--transition), visibility 0s;
+}
