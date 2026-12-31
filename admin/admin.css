@@ -1376,3 +1376,25 @@ body {
 .sch-day-actions:empty { display: none; }
 .sch-day-btn.btn-primary { color: #fff; }
 .sch-item-view .sch-item-head { margin-bottom: 4px; }
+
+/* ── Lịch học: Theo dõi tiến độ ── */
+.sch-summary { margin-bottom: 14px; }
+.sch-summary-line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--ink); }
+.sch-summary-late.is-late { color: var(--vermillion); font-weight: 700; }
+.sch-bar { height: 8px; border-radius: 4px; overflow: hidden; background: var(--paper-alt, #eee); }
+.sch-bar-fill { height: 100%; background: var(--success, #2e7d32); }
+.sch-pday { margin-bottom: 12px; }
+.sch-pday-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sch-pday-count { margin-left: auto; font-weight: 600; }
+.sch-pitems { list-style: none; margin: 8px 0 0; padding: 0; }
+.sch-pitem { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border, #ddd); }
+.sch-pitem-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sch-pitem-name { font-weight: 600; color: var(--ink); }
+.sch-pitem-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 13px; }
+.sch-tick { flex: 0 0 20px; height: 20px; display: flex; align-items: center; justify-content: center; border: 2px solid var(--border, #ccc); border-radius: 5px; font-size: 13px; font-weight: 700; }
+.sch-tick.is-done { background: var(--success, #2e7d32); border-color: var(--success, #2e7d32); color: #fff; }
+.sch-tag { display: inline-block; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.sch-tag-ok { color: var(--success, #2e7d32); }
+.sch-tag-late { color: var(--vermillion, #c0392b); }
+.sch-tag-warn { color: #9a6700; }
+.sch-tag-info { color: var(--ink-soft, #666); }
