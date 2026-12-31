@@ -1844,6 +1844,7 @@ async function scheduleProgressReload() {
   }
   scheduleProgressRenderToolbar();
   scheduleProgressRenderBody();
+  scheduleMarkLinksSeen(token);
 }
 
 function scheduleProgressRenderToolbar() {
@@ -1924,6 +1925,64 @@ function scheduleProgressItemHtml(it) {
     + '<div class="sch-pitem-status">' + scheduleProgressItemStatus(it) + '</div></div></li>';
 }
 
+// ── Link học viên gửi ──
+// hostname đầy đủ + pathname, cắt phần đường dẫn cho tổng ~50 ký tự.
+function scheduleShortUrl(url) {
+  var u;
+  try { u = new URL(url); } catch (err) { return String(url); }
+  if (!u.hostname) return String(url);
+  var path = u.pathname === '/' ? '' : u.pathname;
+  var room = Math.max(50 - u.hostname.length, 0);
+  return u.hostname + (path.length > room ? path.slice(0, room) + '…' : path);
+}
+
+function scheduleProgressLinkHtml(link) {
+  var url = String(link.url || ''), parsed = null;
+  try { parsed = new URL(url); } catch (err) { /* không phải URL: hiện văn bản thường */ }
+  var body;
+  if (parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+    // href dùng bản đã chuẩn hóa (dấu nháy được mã hóa); title thay thêm '"' để không thoát khỏi thuộc tính.
+    body = '<a href="' + escHtml(parsed.href) + '" target="_blank" rel="noopener noreferrer" title="'
+      + escHtml(url).replace(/"/g, '&quot;') + '">' + escHtml(scheduleShortUrl(url)) + '</a>';
+  } else {
+    body = '<span>' + escHtml(url) + '</span>';
+  }
+  var sent = scheduleVnDateTime(link.created_at).split(' '); // ['HH:mm', 'dd/MM']
+  return '<div class="sch-item-link">'
+    + (scheduleProgressState.newLinkIds[link.id] ? scheduleProgressTag('warn', 'Link mới') + ' ' : '')
+    + body + (sent.length === 2 ? ' · ' + escHtml(sent[1] + ' ' + sent[0]) : '') + '</div>';
+}
+
+function scheduleProgressLinksHtml(links) {
+  if (!links.length) return '';
+  return '<strong>Link học viên gửi (' + links.length + ')</strong>' + links.map(scheduleProgressLinkHtml).join('');
+}
+
+// Đánh dấu đã xem các link đang hiển thị. Chỉ ghi cột seen_by_admin_at; lỗi thì chỉ log.
+async function scheduleMarkLinksSeen(token) {
+  var p = scheduleProgressState, model = p.model, userId = scheduleState.studentId;
+  var section = document.getElementById('section-schedule');
+  if (token !== p.token || p.status !== 'ready' || scheduleState.tab !== 'progress') return;
+  if (section && !section.classList.contains('active')) return; // đã sang mục khác của trang admin
+  if (!model || !model.weekTotal) return;
+  var unseen = [];
+  model.days.forEach(function (d) {
+    d.links.forEach(function (l) { if (l.seen_by_admin_at == null) unseen.push(l); });
+  });
+  if (!unseen.length) return;
+  var seenAt = new Date().toISOString();
+  try {
+    var r = await supabaseClient.from('study_plan_links').update({ seen_by_admin_at: seenAt })
+      .in('id', unseen.map(function (l) { return l.id; }));
+    if (r.error) throw r.error;
+  } catch (err) {
+    console.error('Lỗi đánh dấu link đã xem:', err);
+    return;
+  }
+  unseen.forEach(function (l) { l.seen_by_admin_at = seenAt; });
+  if (typeof scheduleAdjustBadge === 'function') scheduleAdjustBadge(userId, -unseen.length);
+}
+
 function scheduleProgressDayHtml(day, idx) {
   var newLink = day.links.some(function (l) { return scheduleProgressState.newLinkIds[l.id]; });
   return '<div class="sch-day sch-pday' + (day.isToday ? ' is-today' : '') + '">'
@@ -1935,7 +1994,7 @@ function scheduleProgressDayHtml(day, idx) {
     + '</div>'
     + (day.items.length ? '<ul class="sch-pitems">' + day.items.map(scheduleProgressItemHtml).join('') + '</ul>'
       : '<div class="sch-day-empty">Chưa có mục</div>')
-    + '<div class="sprog-links" data-date="' + day.date + '"></div>'
+    + '<div class="sprog-links" data-date="' + day.date + '">' + scheduleProgressLinksHtml(day.links) + '</div>'
     + '<div class="sprog-note" data-date="' + day.date + '"></div>'
     + '</div>';
 }

@@ -1398,3 +1398,19 @@ body {
 .sch-tag-late { color: var(--vermillion, #c0392b); }
 .sch-tag-warn { color: #9a6700; }
 .sch-tag-info { color: var(--ink-soft, #666); }
+
+/* ── Theo dõi tiến độ: ngày dạng thẻ (gọn, vừa một màn hình) ── */
+#sprog-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-items: stretch; }
+#sprog-body > .sch-summary, #sprog-body > .empty-state { grid-column: 1 / -1; margin-bottom: 0; }
+#sprog-body .sch-pday { margin: 0; padding: 8px 10px; }
+#sprog-body .sch-pday-head { gap: 5px; font-size: 13px; }
+#sprog-body .sch-pitems { margin-top: 5px; }
+#sprog-body .sch-pitem { gap: 7px; padding: 5px 0; }
+#sprog-body .sch-tick { flex-basis: 15px; height: 15px; font-size: 10px; border-radius: 4px; }
+#sprog-body .sch-pitem-name { font-size: 12.5px; line-height: 1.35; }
+#sprog-body .sch-pitem-status { gap: 4px; margin-top: 2px; font-size: 11.5px; color: var(--ink-soft); }
+#sprog-body .sch-tag { padding: 0 6px; font-size: 10.5px; }
+#sprog-body .sch-day-btn { padding: 0; border: 0; background: none; color: var(--vermillion); font-size: 11.5px; text-decoration: underline; }
+#sprog-body .sprog-links { font-size: 12px; }
+#sprog-body .sprog-links:not(:empty) { border-top: 1px dashed var(--border-md); padding-top: 5px; margin-top: 3px; }
+#sprog-body .sch-item-link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
