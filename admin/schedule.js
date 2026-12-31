@@ -13,9 +13,10 @@ var scheduleState = {
 var SCHEDULE_TABS = ['edit', 'overview', 'progress'];
 
 // Tab "Theo dõi tiến độ" (L4). weekStart riêng, dùng chung học viên với scheduleState.studentId.
-var scheduleProgressState = { weekStart: null, status: 'idle', error: '', model: null, notesEdits: {}, newLinkIds: {}, token: 0 };
+var scheduleProgressState = { weekStart: null, status: 'idle', error: '', model: null, notesEdits: {}, noteStatus: {}, noteSaving: {}, newLinkIds: {}, token: 0 };
 
 function loadScheduleSection() {
+  scheduleRefreshBadge();
   if (!scheduleState.initialized) {
     scheduleState.initialized = true;
     SCHEDULE_TABS.forEach(function (tab) {
@@ -43,6 +44,60 @@ function switchScheduleTab(tab) {
          : tab === 'overview' ? window.renderScheduleOverview
          : tab === 'progress' ? window.renderScheduleProgress : null;
   if (typeof fn === 'function') fn();
+}
+
+// ── Badge link học viên chưa xem (không polling) ──
+var scheduleBadgeState = { total: 0, byUser: {} };
+var scheduleBadgeToken = 0;
+
+async function scheduleRefreshBadge() {
+  var token = ++scheduleBadgeToken;
+  try {
+    // PostgREST trả tối đa 1000 dòng mặc định: đủ cho 1 giáo viên, vượt mức thì số đếm bị thiếu.
+    var rows = await scheduleRest('study_plan_links?select=user_id&seen_by_admin_at=is.null');
+    if (token !== scheduleBadgeToken) return; // đã có lần đếm mới hơn
+    var byUser = {};
+    rows.forEach(function (r) { byUser[r.user_id] = (byUser[r.user_id] || 0) + 1; });
+    scheduleBadgeState = { total: rows.length, byUser: byUser };
+    scheduleApplyBadge();
+  } catch (err) {
+    console.error('Lỗi đếm link chưa xem:', err);
+  }
+}
+
+function scheduleAdjustBadge(userId, delta) {
+  scheduleBadgeToken++; // kết quả đếm đang chờ (nếu có) đã cũ
+  var cur = scheduleBadgeState.byUser[userId] || 0;
+  var next = Math.max(0, cur + delta);
+  scheduleBadgeState.byUser[userId] = next;
+  scheduleBadgeState.total = Math.max(0, scheduleBadgeState.total + next - cur);
+  scheduleApplyBadge();
+}
+
+function scheduleSetBadge(host, id) {
+  if (!host) return;
+  var el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement('span');
+    el.className = 'sch-badge';
+    el.id = id;
+    host.appendChild(el);
+  }
+  var n = scheduleBadgeState.total;
+  el.textContent = n > 99 ? '99+' : String(n);
+  el.title = n + ' link học viên chưa xem';
+  el.hidden = !n;
+}
+
+function scheduleApplyBadge() {
+  scheduleSetBadge(document.querySelector('.admin-nav-item[data-target="schedule"]'), 'sch-nav-badge');
+  scheduleSetBadge(document.getElementById('schedule-tab-progress-btn'), 'sch-tab-badge');
+  if (!scheduleState.students.length) return;
+  document.querySelectorAll('[data-sch-student], [data-sch-ov-student], [data-sprog-student]').forEach(function (sel) {
+    var value = sel.value;
+    sel.innerHTML = scheduleStudentOptions();
+    sel.value = value;
+  });
 }
 
 function scheduleCanLeave() {
@@ -301,8 +356,10 @@ function scheduleStudentOptions() {
   return '<option value="">— Chọn học viên —</option>' + s.students.map(function (st) {
     var name = st.full_name || '(chưa có tên)';
     var lv = isValidJlptLevel(st.jlpt_level) ? normalizeJlptLevel(st.jlpt_level) : 'chưa có cấp độ';
+    var unseen = scheduleBadgeState.byUser[st.id] || 0;
     return '<option value="' + escHtml(st.id) + '"' + (st.id === s.studentId ? ' selected' : '') + '>'
-      + escHtml(name + ' (' + (st.email || '') + ') — ' + lv + (st.is_active === false ? ' (ngưng)' : '')) + '</option>';
+      + escHtml(name + ' (' + (st.email || '') + ') — ' + lv + (st.is_active === false ? ' (ngưng)' : '')
+        + (unseen ? ' — ● ' + unseen + ' link mới' : '')) + '</option>';
   }).join('');
 }
 
@@ -1637,7 +1694,10 @@ function renderScheduleProgress() {
     box.innerHTML = '<div id="sprog-toolbar"></div><div id="sprog-body"></div>';
     box.addEventListener('click', scheduleProgressOnClick);
     box.addEventListener('change', scheduleProgressOnChange);
+    box.addEventListener('input', scheduleProgressOnInput);
   }
+  // Còn ghi chú chưa lưu thì giữ nguyên, không tải lại.
+  if (scheduleState.dirty && Object.keys(scheduleProgressState.notesEdits).length) return;
   if (!scheduleProgressState.weekStart) scheduleProgressState.weekStart = scheduleMondayOf(scheduleTodayVN());
   scheduleProgressReload();
 }
@@ -1742,7 +1802,7 @@ function scheduleBuildProgressModel(raw, today) {
     var day = {
       date: date, isToday: date === today, items: [],
       links: raw.links.filter(function (l) { return l.plan_date === date; }),
-      note: (raw.days[date] && raw.days[date].note) || '',
+      note: (raw.days[date] && raw.days[date].note) || '', hasNoteRow: !!raw.days[date],
       done: 0, total: 0, hasOverdue: false, hasNewLink: false
     };
     raw.items.filter(function (it) { return it.plan_date === date; })
@@ -1813,6 +1873,9 @@ async function scheduleProgressReload() {
   p.error = '';
   p.model = null;
   p.newLinkIds = {};
+  p.notesEdits = {}; // chỉ tới đây khi không còn gì chưa lưu, hoặc người dùng đã đồng ý bỏ
+  p.noteStatus = {};
+  p.noteSaving = {};
   try {
     if (!scheduleState.students.length) {
       p.status = 'loading';
@@ -1844,7 +1907,8 @@ async function scheduleProgressReload() {
   }
   scheduleProgressRenderToolbar();
   scheduleProgressRenderBody();
-  scheduleMarkLinksSeen(token);
+  var loaded = p.status === 'ready' && !!p.model;
+  scheduleMarkLinksSeen(token).then(function () { if (loaded) scheduleRefreshBadge(); });
 }
 
 function scheduleProgressRenderToolbar() {
@@ -1964,7 +2028,7 @@ async function scheduleMarkLinksSeen(token) {
   var section = document.getElementById('section-schedule');
   if (token !== p.token || p.status !== 'ready' || scheduleState.tab !== 'progress') return;
   if (section && !section.classList.contains('active')) return; // đã sang mục khác của trang admin
-  if (!model || !model.weekTotal) return;
+  if (!model) return;
   var unseen = [];
   model.days.forEach(function (d) {
     d.links.forEach(function (l) { if (l.seen_by_admin_at == null) unseen.push(l); });
@@ -1983,6 +2047,90 @@ async function scheduleMarkLinksSeen(token) {
   if (typeof scheduleAdjustBadge === 'function') scheduleAdjustBadge(userId, -unseen.length);
 }
 
+// ── Ghi chú ngày ──
+function scheduleProgressNoteHtml(day) {
+  var p = scheduleProgressState, date = day.date;
+  var value = date in p.notesEdits ? p.notesEdits[date] : day.note;
+  // '\n' ngay sau thẻ mở bị trình duyệt bỏ qua, nhờ vậy giữ được dòng trống đầu ghi chú.
+  return '<textarea class="admin-select sch-textarea" style="width:100%;box-sizing:border-box;padding:4px 8px;font-size:12px;margin-top:4px" data-sprog-note rows="2" placeholder="Ghi chú (tùy chọn)" aria-label="Ghi chú ngày">\n'
+    + escHtml(value) + '</textarea>'
+    + '<button type="button" class="btn btn-outline sch-day-btn" data-sprog-act="save-note"' + (p.noteSaving[date] ? ' disabled' : '') + '>Lưu ghi chú</button> '
+    + '<small data-sprog-note-status role="status">' + escHtml(p.noteStatus[date] || '') + '</small>';
+}
+
+function scheduleProgressDay(date) {
+  var m = scheduleProgressState.model;
+  return (m && m.days.find(function (d) { return d.date === date; })) || null;
+}
+
+function scheduleProgressUpdateNoteUi(date) {
+  var box = document.querySelector('.sprog-note[data-date="' + date + '"]');
+  if (!box) return;
+  var p = scheduleProgressState;
+  box.querySelector('[data-sprog-note-status]').textContent = p.noteStatus[date] || '';
+  box.querySelector('[data-sprog-act="save-note"]').disabled = !!p.noteSaving[date];
+}
+
+function scheduleProgressTrackNote(date, text) {
+  var p = scheduleProgressState, day = scheduleProgressDay(date);
+  if (!day) return;
+  if (text !== day.note) p.notesEdits[date] = text;
+  else delete p.notesEdits[date];
+  scheduleState.dirty = Object.keys(p.notesEdits).length > 0;
+}
+
+function scheduleProgressOnInput(e) {
+  if (!e.target.matches('[data-sprog-note]')) return;
+  var date = e.target.closest('.sprog-note').dataset.date;
+  scheduleProgressTrackNote(date, e.target.value);
+  delete scheduleProgressState.noteStatus[date];
+  scheduleProgressUpdateNoteUi(date);
+}
+
+async function scheduleSaveDayNote(date) {
+  var p = scheduleProgressState, model = p.model, day = scheduleProgressDay(date);
+  if (!day || p.noteSaving[date]) return;
+  var sent = date in p.notesEdits ? p.notesEdits[date] : day.note;
+  var note = sent.trim() || null;
+  if (!day.hasNoteRow && !note) {
+    p.noteStatus[date] = 'Không có gì để lưu';
+    scheduleProgressUpdateNoteUi(date);
+    return;
+  }
+  var userId = scheduleState.studentId, saving = p.noteSaving;
+  saving[date] = true;
+  delete p.noteStatus[date];
+  scheduleProgressUpdateNoteUi(date);
+  var failed = null;
+  try {
+    var r = await supabaseClient.from('study_plan_days')
+      .upsert({ user_id: userId, plan_date: date, note: note }, { onConflict: 'user_id,plan_date' });
+    failed = r.error;
+  } catch (err) {
+    failed = err;
+  }
+  delete saving[date];
+  if (failed) console.error('Lỗi lưu ghi chú:', failed);
+  if (p.model !== model) return; // đã đổi tuần/học viên hoặc tải lại trong lúc lưu
+  if (failed) {
+    p.noteStatus[date] = 'Lỗi lưu';
+  } else {
+    day.note = note || '';
+    day.hasNoteRow = true;
+    var el = document.querySelector('.sprog-note[data-date="' + date + '"] [data-sprog-note]');
+    var now = date in p.notesEdits ? p.notesEdits[date] : sent;
+    if (now === sent) { // không gõ thêm trong lúc lưu
+      delete p.notesEdits[date];
+      if (el) el.value = day.note;
+      p.noteStatus[date] = 'Đã lưu';
+    } else {
+      scheduleProgressTrackNote(date, now);
+    }
+    scheduleState.dirty = Object.keys(p.notesEdits).length > 0;
+  }
+  scheduleProgressUpdateNoteUi(date);
+}
+
 function scheduleProgressDayHtml(day, idx) {
   var newLink = day.links.some(function (l) { return scheduleProgressState.newLinkIds[l.id]; });
   return '<div class="sch-day sch-pday' + (day.isToday ? ' is-today' : '') + '">'
@@ -1995,7 +2143,7 @@ function scheduleProgressDayHtml(day, idx) {
     + (day.items.length ? '<ul class="sch-pitems">' + day.items.map(scheduleProgressItemHtml).join('') + '</ul>'
       : '<div class="sch-day-empty">Chưa có mục</div>')
     + '<div class="sprog-links" data-date="' + day.date + '">' + scheduleProgressLinksHtml(day.links) + '</div>'
-    + '<div class="sprog-note" data-date="' + day.date + '"></div>'
+    + '<div class="sprog-note" data-date="' + day.date + '">' + scheduleProgressNoteHtml(day) + '</div>'
     + '</div>';
 }
 
@@ -2030,15 +2178,52 @@ function scheduleProgressOnChange(e) {
   scheduleProgressReload();
 }
 
+// ── Xem kết quả chi tiết (dùng màn có sẵn trong admin/results.js) ──
+var scheduleOpeningResult = false;
+
+async function scheduleOpenAttemptResult(attemptId) {
+  if (scheduleOpeningResult || !attemptId) return;
+  if (scheduleState.dirty && !scheduleCanLeave()) return; // ghi chú chưa lưu
+  scheduleOpeningResult = true;
+  try {
+    // Nạp fragment TRƯỚC khi chuyển mục: nếu không, loadResultsSection() và hàm này cùng nạp một lúc,
+    // và showResultListView() của nó có thể đè lên màn chi tiết.
+    await ensureResultsFragmentLoaded();
+    if (!resultsFragmentLoaded) throw new Error('Chưa nạp được giao diện kết quả thi');
+    switchAdminSection('results');
+    // Chờ loadResultsSection() gọi xong showResultListView() rồi mới mở chi tiết.
+    await new Promise(function (resolve) { setTimeout(resolve, 0); });
+    resultDetailState.attempt = null;
+    await openResultDetail(attemptId);
+    // openResultDetail tự bắt lỗi, không ném ra: không có attempt nghĩa là tải thất bại.
+    if (!resultDetailState.attempt) throw new Error('Không tải được bài làm ' + attemptId);
+  } catch (err) {
+    console.error('Lỗi mở kết quả chi tiết:', err);
+    if (typeof showResultListView === 'function') showResultListView();
+    alert('Không mở được kết quả chi tiết. Mở trong mục Kết quả thi.');
+  } finally {
+    scheduleOpeningResult = false;
+  }
+}
+
 function scheduleProgressOnClick(e) {
   var btn = e.target.closest('[data-sprog-act]');
   if (!btn) return;
   var act = btn.dataset.sprogAct, p = scheduleProgressState;
+  if (act === 'view-result') {
+    scheduleOpenAttemptResult(btn.dataset.attemptId);
+    return;
+  }
   if (act === 'prev' || act === 'next' || act === 'today') {
     if (!scheduleCanLeave()) return;
     p.weekStart = act === 'today' ? scheduleMondayOf(scheduleTodayVN())
       : scheduleAddDays(p.weekStart, act === 'prev' ? -7 : 7);
-  } else if (act !== 'refresh' && act !== 'retry') return;
+  } else if (act === 'save-note') {
+    scheduleSaveDayNote(btn.closest('.sprog-note').dataset.date);
+    return;
+  } else if (act === 'refresh') {
+    if (!scheduleCanLeave()) return;
+  } else if (act !== 'retry') return;
   scheduleProgressReload();
 }
 

@@ -1414,3 +1414,12 @@ body {
 #sprog-body .sprog-links { font-size: 12px; }
 #sprog-body .sprog-links:not(:empty) { border-top: 1px dashed var(--border-md); padding-top: 5px; margin-top: 3px; }
 #sprog-body .sch-item-link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Badge link học viên chưa xem ── */
+.sch-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--vermillion); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 18px; text-align: center; vertical-align: middle; }
+.admin-nav-item span.sch-badge { display: inline-block; margin-left: auto; }
+.sch-badge[hidden], .admin-nav-item span.sch-badge[hidden] { display: none; }
+.admin-subtab-btn.active .sch-badge { background: #fff; color: var(--vermillion); }
+@media (max-width: 860px) {
+  .admin-nav-item span.sch-badge { position: absolute; top: 2px; right: 2px; }
+}

@@ -170,6 +170,7 @@ function showAdminShell() {
   switchAdminSection('overview');
   loadDashboardOverview();
   loadRecentActivity();
+  if (typeof scheduleRefreshBadge === 'function') scheduleRefreshBadge();
 }
 
 // Gắn sự kiện submit cho form đăng nhập (#admin-login-form trong index.html)
