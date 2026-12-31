@@ -2181,10 +2181,38 @@ function scheduleProgressOnChange(e) {
 // ── Xem kết quả chi tiết (dùng màn có sẵn trong admin/results.js) ──
 var scheduleOpeningResult = false;
 
+// Khác null khi màn chi tiết được mở từ Lịch học: "Quay lại" sẽ về tab Theo dõi tiến độ.
+var scheduleReturnFromResult = null;
+var scheduleReturnHooked = false;
+
+// Bọc showResultListView() của results.js một lần (nút "Quay lại" gọi nó qua closeResultDetail()).
+function scheduleHookResultBack() {
+  if (scheduleReturnHooked) return;
+  scheduleReturnHooked = true;
+  var orig = window.showResultListView;
+  window.showResultListView = function () {
+    var r = scheduleReturnFromResult;
+    scheduleReturnFromResult = null;
+    var result = orig.apply(this, arguments); // vẫn dừng audio và trả mục Kết quả về danh sách
+    if (r) {
+      scheduleState.tab = r.tab;
+      scheduleState.studentId = r.studentId;
+      scheduleProgressState.weekStart = r.weekStart;
+      switchAdminSection('schedule'); // loadScheduleSection() mở lại đúng tab và tải lại
+    }
+    return result;
+  };
+  // Người dùng tự đi mục khác bằng thanh điều hướng thì bỏ cờ (chạy ở pha capture, trước switchAdminSection).
+  document.addEventListener('click', function (e) {
+    if (e.target.closest('.admin-nav-item')) scheduleReturnFromResult = null;
+  }, true);
+}
+
 async function scheduleOpenAttemptResult(attemptId) {
   if (scheduleOpeningResult || !attemptId) return;
   if (scheduleState.dirty && !scheduleCanLeave()) return; // ghi chú chưa lưu
   scheduleOpeningResult = true;
+  scheduleReturnFromResult = null; // cờ của lần xem trước, tránh bị đẩy về ngay khi mục Kết quả nạp lại
   try {
     // Nạp fragment TRƯỚC khi chuyển mục: nếu không, loadResultsSection() và hàm này cùng nạp một lúc,
     // và showResultListView() của nó có thể đè lên màn chi tiết.
@@ -2194,11 +2222,15 @@ async function scheduleOpenAttemptResult(attemptId) {
     // Chờ loadResultsSection() gọi xong showResultListView() rồi mới mở chi tiết.
     await new Promise(function (resolve) { setTimeout(resolve, 0); });
     resultDetailState.attempt = null;
+    // Đặt cờ SAU khi loadResultsSection() đã gọi showResultListView(), nếu không sẽ bị đẩy về ngay.
+    scheduleHookResultBack();
+    scheduleReturnFromResult = { tab: 'progress', studentId: scheduleState.studentId, weekStart: scheduleProgressState.weekStart };
     await openResultDetail(attemptId);
     // openResultDetail tự bắt lỗi, không ném ra: không có attempt nghĩa là tải thất bại.
     if (!resultDetailState.attempt) throw new Error('Không tải được bài làm ' + attemptId);
   } catch (err) {
     console.error('Lỗi mở kết quả chi tiết:', err);
+    scheduleReturnFromResult = null; // lỗi thì ở lại mục Kết quả như thông báo
     if (typeof showResultListView === 'function') showResultListView();
     alert('Không mở được kết quả chi tiết. Mở trong mục Kết quả thi.');
   } finally {
