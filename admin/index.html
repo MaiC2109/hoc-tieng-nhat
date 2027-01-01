@@ -71,7 +71,11 @@
       </div>
 
       <nav class="admin-nav">
-        <button class="admin-nav-item active" data-target="overview">
+        <button class="admin-nav-item active" data-target="schedule">
+          <i class="ti ti-calendar-week"></i>
+          <span>Lịch học</span>
+        </button>
+        <button class="admin-nav-item" data-target="overview">
           <i class="ti ti-layout-dashboard"></i>
           <span>Tổng quan</span>
         </button>
@@ -95,10 +99,6 @@
           <i class="ti ti-report"></i>
           <span>Kết quả thi</span>
         </button>
-        <button class="admin-nav-item" data-target="schedule">
-          <i class="ti ti-calendar-week"></i>
-          <span>Lịch học</span>
-        </button>
       </nav>
 
       <div class="admin-sidebar-footer">
@@ -113,15 +113,15 @@
     <div class="admin-main">
       <div class="admin-topbar">
         <div>
-          <div class="admin-topbar-title" id="admin-topbar-title">Tổng quan</div>
-          <div class="admin-topbar-sub" id="admin-topbar-sub">Số liệu chung của toàn bộ hệ thống</div>
+          <div class="admin-topbar-title" id="admin-topbar-title">Lịch học</div>
+          <div class="admin-topbar-sub" id="admin-topbar-sub">Soạn lịch học theo tuần cho từng học viên</div>
         </div>
       </div>
 
       <div class="admin-content">
 
         <!-- ═══ SECTION: TỔNG QUAN ═══ -->
-        <section class="admin-section active" id="section-overview" data-section="overview">
+        <section class="admin-section" id="section-overview" data-section="overview">
 
           <div class="admin-stats-grid">
             <div class="admin-stat-card">
@@ -511,14 +511,14 @@
           <div id="results-fragment-mount"></div>
         </section>
 
-        <section class="admin-section" id="section-schedule" data-section="schedule">
+        <section class="admin-section active" id="section-schedule" data-section="schedule">
           <div class="admin-subtabs">
-            <button type="button" class="admin-subtab-btn active" id="schedule-tab-edit-btn" data-schedule-tab="edit">Soạn lịch</button>
+            <button type="button" class="admin-subtab-btn" id="schedule-tab-edit-btn" data-schedule-tab="edit">Soạn lịch</button>
             <button type="button" class="admin-subtab-btn" id="schedule-tab-overview-btn" data-schedule-tab="overview">Tổng quan</button>
             <!-- L4: Theo dõi tiến độ -->
-            <button type="button" class="admin-subtab-btn" id="schedule-tab-progress-btn" data-schedule-tab="progress">Theo dõi tiến độ</button>
+            <button type="button" class="admin-subtab-btn active" id="schedule-tab-progress-btn" data-schedule-tab="progress">Theo dõi tiến độ</button>
           </div>
-          <div id="schedule-tab-edit"></div>
+          <div id="schedule-tab-edit" hidden></div>
           <div id="schedule-tab-overview" hidden></div>
           <!-- L4: Theo dõi tiến độ -->
           <div id="schedule-tab-progress"></div>

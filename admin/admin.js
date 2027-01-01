@@ -166,11 +166,9 @@ function showAdminShell() {
   if (loginScreen) loginScreen.style.display = 'none';
   if (shell) shell.style.display = 'flex';
 
-  // Vào thẳng section Tổng quan mỗi lần đăng nhập/tải lại trang thành công
-  switchAdminSection('overview');
-  loadDashboardOverview();
-  loadRecentActivity();
-  if (typeof scheduleRefreshBadge === 'function') scheduleRefreshBadge();
+  // Vào thẳng Lịch học (tab Theo dõi tiến độ) mỗi lần đăng nhập/tải lại trang thành công;
+  // loadScheduleSection() tự đếm badge link mới.
+  switchAdminSection('schedule');
 }
 
 // Gắn sự kiện submit cho form đăng nhập (#admin-login-form trong index.html)

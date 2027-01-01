@@ -2,7 +2,7 @@
 
 // Mục "Lịch học" (admin). Tiền tố schedule/sch để tránh trùng tên toàn cục.
 var scheduleState = {
-  initialized: false, tab: 'edit', studentId: null, students: [],
+  initialized: false, tab: 'progress', studentId: null, students: [],
   weekStart: null, original: [], draft: [], daysOriginal: {}, daysDraft: {},
   extraDays: { sat: false, sun: false }, dirty: false,
   catalog: { level: null, vocabPairs: [], exams: [] }, overviewStart: null,
