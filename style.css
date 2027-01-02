@@ -2232,3 +2232,113 @@ body {
   transform: translate(-50%, 0);
   transition: opacity var(--transition), transform var(--transition), visibility 0s;
 }
+
+/* ===== Lịch học (học viên) ===== */
+#schedule-zone { width: 100%; max-width: 700px; margin: 0 auto; padding: 20px 16px 40px; }
+
+.lh-modes { display: flex; justify-content: center; gap: 8px; }
+.lh-modes .btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+#schedule-zone .btn { min-height: 40px; }
+
+.lh-day h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 16px 0 4px; font-size: 18px; }
+.lh-count { font-size: 13px; color: var(--ink-mute); margin-bottom: 6px; }
+.lh-progress.progress-bar-mini { width: 100%; height: 8px; border-radius: 4px; margin-bottom: 12px; }
+
+/* Hàng mục */
+.lh-rows { display: flex; flex-direction: column; gap: 8px; }
+.lh-row { background: var(--paper-card); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+.lh-row-head {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto 20px;
+  grid-template-areas: "check main open chevron";
+  align-items: center;
+  column-gap: 8px;
+  min-height: 52px;
+  padding: 4px 10px 4px 6px;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.lh-row-head:hover { background: var(--paper); }
+.lh-check { grid-area: check; display: flex; align-items: center; justify-content: center; width: 40px; height: 44px; cursor: pointer; }
+.lh-check input { width: 20px; height: 20px; accent-color: var(--sage); cursor: pointer; }
+.lh-check input:disabled { cursor: not-allowed; }
+.lh-main { grid-area: main; display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; min-width: 0; }
+.lh-row-title {
+  min-height: 44px; max-width: 100%; border: 0; background: none; padding: 4px 0;
+  font: inherit; font-size: 14px; color: var(--ink); text-align: left; cursor: pointer; overflow-wrap: anywhere;
+}
+.lh-row.is-done .lh-row-title { color: var(--ink-mute); text-decoration: line-through; }
+.lh-row-date { color: var(--ink-mute); }
+.lh-auto { font-size: 12px; color: var(--ink-mute); }
+.lh-open { grid-area: open; white-space: nowrap; }
+.lh-chevron { grid-area: chevron; text-align: center; font-size: 20px; color: var(--ink-mute); transition: transform var(--transition), opacity var(--transition); }
+.lh-row-title[aria-expanded="true"] { font-weight: 600; }
+.lh-row:has(.lh-row-title[aria-expanded="true"]) .lh-chevron { transform: rotate(90deg); }
+.lh-row-body { padding: 8px 14px 12px 54px; font-size: 13.5px; color: var(--ink-soft); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.lh-row-body p { white-space: pre-wrap; margin-bottom: 8px; }
+
+/* Nhãn Trễ và chip */
+.lh-tag-late, .lh-chip { display: inline-block; border-radius: 20px; padding: 1px 8px; font-size: 12px; color: #fff; white-space: nowrap; }
+.lh-tag-late, .lh-chip.is-late { background: var(--vermillion); }
+.lh-tag-late { font-weight: 700; }
+.lh-chip.is-done { background: var(--sage); }
+.lh-chip.is-todo { background: var(--ink-mute); }
+
+/* Còn nợ */
+.lh-overdue { background: var(--verm-glow); border-radius: var(--radius-md); padding: 12px; margin-top: 16px; }
+.lh-overdue h4 { margin-bottom: 8px; color: var(--vermillion); }
+.lh-overdue small.lh-limit { display: block; margin-top: 8px; color: var(--ink-mute); }
+
+.lh-note { margin-top: 16px; padding: 10px 14px; background: var(--gold-light); border-radius: var(--radius-sm); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Link gửi giáo viên */
+.lh-links { margin-top: 24px; font-size: 13.5px; }
+.lh-links h4 { margin-bottom: 8px; }
+.lh-links ul { list-style: none; margin-bottom: 8px; }
+.lh-links li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.lh-links li > a, .lh-links li > span { min-width: 0; color: var(--sky); }
+.lh-links li small { color: var(--ink-mute); }
+.lh-links li .btn { margin-left: auto; }
+.lh-links > p { margin-bottom: 8px; color: var(--ink-mute); }
+.lh-link-input { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.lh-link-input input.admin-select { flex: 1 1 240px; width: 100%; min-width: 0; min-height: 44px; }
+
+/* Tuần */
+.lh-week-nav { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 16px 0 8px; }
+#schedule-zone .lh-week-nav .btn { min-width: 44px; min-height: 44px; font-size: 18px; }
+.lh-week-day {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 56px; margin-bottom: 8px; padding: 8px 10px 8px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--paper-card);
+  font: inherit; font-size: 13.5px; color: var(--ink); text-align: left; cursor: pointer; transition: background var(--transition);
+}
+.lh-week-day:hover { background: var(--paper-warm); }
+.lh-week-day.is-today { border: 2px solid var(--ink); background: var(--gold-light); }
+.lh-day-name { flex: 0 0 92px; line-height: 1.4; }
+.lh-day-name small { display: block; color: var(--ink-mute); }
+.lh-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+
+/* Mũi tên: máy có chuột chỉ hiện khi rê/focus/đang mở; màn cảm ứng luôn hiện */
+@media (hover: hover) {
+  .lh-row-head .lh-chevron, .lh-week-day .lh-chevron { opacity: 0; }
+  .lh-row-head:hover .lh-chevron, .lh-row-head:focus-within .lh-chevron,
+  .lh-row:has(.lh-row-title[aria-expanded="true"]) .lh-chevron,
+  .lh-week-day:hover .lh-chevron, .lh-week-day:focus-visible .lh-chevron { opacity: 1; }
+}
+
+@media (max-width: 480px) {
+  #schedule-zone { padding: 16px 12px 32px; }
+  .lh-row-head { grid-template-columns: 40px minmax(0, 1fr) 20px; grid-template-areas: "check main chevron" ". open ."; }
+  .lh-open { justify-self: start; margin-bottom: 6px; }
+  .lh-row-body { padding-left: 14px; }
+  .lh-day-name { flex-basis: 84px; }
+  .lh-link-input input.admin-select { flex-basis: 100%; }
+}
+
+/* Thanh menu trên cùng: cuộn ngang trong chính nó để trang không tràn khi có thêm nút "Lịch học" */
+.app-header .main-nav { min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.app-header .main-nav::-webkit-scrollbar { display: none; }
+.app-header .main-nav-btn { flex-shrink: 0; }
+.app-header .header-right { flex-shrink: 0; padding-left: 8px; }
+@media (max-width: 480px) {
+  .app-header .app-logo { margin-right: 8px; }
+}

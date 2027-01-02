@@ -58,6 +58,10 @@
     </div>
 
     <nav class="main-nav">
+      <button class="main-nav-btn" data-section="schedule" onclick="openLichHoc()">
+        Lịch học
+        <span id="schedule-due-badge" class="nav-badge" style="display:none;"></span>
+      </button>
       <button class="main-nav-btn" data-section="vocab" onclick="switchMainSection('vocab')">
         Vocab
       </button>
@@ -99,6 +103,10 @@
   </header>
 
   <div class="app-body">
+    <section class="section-panel" id="section-schedule">
+      <div id="schedule-zone"></div>
+    </section>
+
     <div class="section-panel active" id="section-vocab" >
       <div class="unit-tabs-bar" id="unit-tabs-bar"></div>
       <div class="unit-content-wrap" id="unit-content-wrap"></div>
@@ -307,6 +315,7 @@
 <script src="exam-retry-rules.js"></script>
 <script src="exam.js"></script>
 <script src="lichhoc-nav.js"></script>
+<script src="lichhoc.js"></script>
 <script>
   // Toggle dropdown "Account" ở góc phải header — logic UI thuần túy,
   // không liên quan Supabase nên để riêng ở đây thay vì app.js.

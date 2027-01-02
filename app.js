@@ -759,6 +759,7 @@ function startUI() {
   // Streak: chỉ tải khi đã đăng nhập, không chặn phần render UI phía trên
   if (state.currentUser) {
     updateMistakeReviewBadge(); // hiện số câu hay sai cần ôn (question_mistake_tracker), chỉ khi đã đăng nhập — không push/email
+    if (typeof refreshLichHocBadge === 'function') refreshLichHocBadge();
     // Streak đang ẩn (P4): bỏ qua ~3 truy vấn đọc khi UI không hiển thị. Bật lại: xóa `hidden` của
     // #streak-feature-wrap trong index.html là tự tải lại — không cần sửa code.
     if (isStreakUiVisible()) loadStreakData(state.currentUser.id);
