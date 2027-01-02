@@ -2317,6 +2317,10 @@ body {
 .lh-day-name small { display: block; color: var(--ink-mute); }
 .lh-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
 
+/* Xem chi tiết một ngày */
+.lh-day-nav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.lh-day-steps { display: flex; gap: 8px; margin-left: auto; }
+
 /* Mũi tên: máy có chuột chỉ hiện khi rê/focus/đang mở; màn cảm ứng luôn hiện */
 @media (hover: hover) {
   .lh-row-head .lh-chevron, .lh-week-day .lh-chevron { opacity: 0; }

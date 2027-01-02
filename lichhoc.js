@@ -407,6 +407,14 @@
     return html + lhRenderLinks(model) + '</div>';
   }
 
+  function lhRenderDayNav() {
+    return '<div class="lh-day-nav">' + lhButton('back-week', '← Về tuần')
+      + '<span class="lh-day-steps">'
+      + lhButton('day-prev', '‹ Trước', 'aria-label="Ngày trước"')
+      + lhButton('day-next', 'Sau ›', 'aria-label="Ngày sau"')
+      + '</span></div>';
+  }
+
   function lhRenderWeekNav() {
     const start = lh.viewWeek;
     return '<div class="lh-week-nav">'
@@ -456,7 +464,7 @@
     } else if (weekList) {
       content = lhRenderWeek();
     } else if (lh.mode === 'week') {
-      content = lhButton('back-week', '← Về tuần') + lhRenderDay(lhBuildDayModel(lh.selectedDate));
+      content = lhRenderDay(lhBuildDayModel(lh.selectedDate));
     } else {
       content = lhRenderDay(lhBuildDayModel(lhTodayVN()));
     }
@@ -464,7 +472,9 @@
     const active = document.activeElement;
     const typing = active && zone.contains(active) && active.dataset.lhIndex !== undefined
       ? [active.closest('[data-lh-date]').dataset.lhDate, Number(active.dataset.lhIndex)] : null;
-    zone.innerHTML = lhRenderModes() + (weekList ? lhRenderWeekNav() : '') + '<div class="lh-content">' + content + '</div>';
+    // Thanh điều hướng nằm ngoài nội dung để vẫn bấm được khi đang tải tuần khác.
+    const nav = lh.mode !== 'week' ? '' : weekList ? lhRenderWeekNav() : lhRenderDayNav();
+    zone.innerHTML = lhRenderModes() + nav + '<div class="lh-content">' + content + '</div>';
     if (typing) lhFocusDraft(typing[0], typing[1]);
   }
 
@@ -502,6 +512,9 @@
       lh.selectedDate = target.dataset.lhDay;
       lhRender();
       lhFocus('[data-lh-action="back-week"]');
+    } else if (action === 'day-prev' || action === 'day-next') {
+      lhGoDay(lhAddDays(lh.selectedDate, action === 'day-prev' ? -1 : 1));
+      lhFocus('[data-lh-action="' + action + '"]');
     } else if (action === 'back-week') {
       const date = lh.selectedDate;
       lh.selectedDate = null;
@@ -593,6 +606,15 @@
   function lhGoWeek(weekStart) {
     lh.viewWeek = weekStart;
     lh.selectedDate = null;
+    lhLoadAndRender();
+  }
+
+  // Xem chi tiết ngày khác; sang tuần khác thì tải tuần đó.
+  function lhGoDay(date) {
+    const weekStart = lhMondayOf(date);
+    lh.selectedDate = date;
+    if (weekStart === lh.viewWeek && !lh.error) return lhRender();
+    lh.viewWeek = weekStart;
     lhLoadAndRender();
   }
 
